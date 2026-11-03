@@ -13,6 +13,7 @@
  */
 
 import { redactText } from "./redact.js";
+import { summarizeCode, summarizeText } from "./summarize.js";
 import type { SlicedTurn, TranscriptTurn } from "./types.js";
 
 export const MAX_USER_CHARS = 2000;
@@ -47,7 +48,7 @@ export const CORRECTION_PATTERNS: readonly RegExp[] = [
 ];
 
 export function looksLikeCorrection(text: string): boolean {
-  const head = stripCode(text).trim().slice(0, CORRECTION_WINDOW);
+  const head = scrub(str(text)).trim().slice(0, CORRECTION_WINDOW);
   if (!head) return false;
   return CORRECTION_PATTERNS.some((re) => re.test(head));
 }
@@ -63,15 +64,31 @@ function truncate(text: string, max: number): string {
   return text.length <= max ? text : text.slice(0, max);
 }
 
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+/** Inline code spans that look like code (long, or containing ( ) = ; { }) become a placeholder. */
+function stripInlineCode(text: string): string {
+  return text.replace(/(?<!`)`([^`\n]+)`(?!`)/g, (m, inner: string) =>
+    inner.length > 20 || /[()=;{}]/.test(inner) ? CODE_PLACEHOLDER : m,
+  );
+}
+
+/** Fences + inline code spans + indented blocks removed, then redacted. */
+function scrub(text: string): string {
+  return redactText(summarizeText(stripInlineCode(stripCode(text))));
+}
+
 /** strip code -> redact -> trim -> truncate. */
 function clean(text: string, max: number): string {
-  return truncate(redactText(stripCode(text)).trim(), max);
+  return truncate(scrub(text).trim(), max);
 }
 
 function isQuestionTurn(t: TranscriptTurn): boolean {
   if (t.role !== "assistant") return false;
   if (t.isQuestion === true || t.toolUse?.name === "AskUserQuestion") return true;
-  const lines = stripCode(t.text ?? "")
+  const lines = scrub(str(t.text))
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
@@ -79,41 +96,47 @@ function isQuestionTurn(t: TranscriptTurn): boolean {
   return last !== undefined && /\?[\s"'`)*_\]]*$/.test(last);
 }
 
-const TARGET_KEYS = ["file_path", "path", "notebook_path", "command", "pattern", "url", "query", "description"] as const;
+const PATH_KEYS = ["file_path", "path", "notebook_path", "url"] as const;
 
-/** One-line description of an assistant action. Never includes full text or tool payloads. */
+/** One-line description of an assistant action. Never includes raw commands, text, or tool payloads. */
 function describeAction(t: TranscriptTurn): string {
-  if (t.toolUse) {
-    const { name, input } = t.toolUse;
-    let target = "";
-    for (const key of TARGET_KEYS) {
-      const v = input?.[key];
-      if (typeof v === "string" && v.trim()) {
-        target = stripCode(v).split("\n")[0]!.trim().slice(0, TARGET_CHARS);
-        break;
-      }
+  if (t.toolUse && typeof t.toolUse === "object") {
+    const name = str(t.toolUse.name) || "tool";
+    const input = t.toolUse.input && typeof t.toolUse.input === "object" ? t.toolUse.input : {};
+    if (name === "Bash") {
+      const desc = str(input.description).trim();
+      const body = desc ? desc : str(input.command).trim() ? summarizeCode(str(input.command), { language: "sh" }) : "";
+      const target = scrub(body).split("\n")[0]!.trim().slice(0, TARGET_CHARS);
+      return target ? `Bash: ${target}` : "Bash";
     }
-    if (!target) return name;
-    return name === "Bash" ? `Bash: ${target}` : `${name} ${target}`;
+    for (const key of PATH_KEYS) {
+      const v = str(input[key]).trim();
+      if (v) return `${name} ${scrub(v).split("\n")[0]!.trim().slice(0, TARGET_CHARS)}`;
+    }
+    return name;
   }
-  return stripCode(t.text ?? "").replace(/\s+/g, " ").trim().slice(0, ACTION_FALLBACK_CHARS);
+  return scrub(str(t.text)).replace(/\s+/g, " ").trim().slice(0, ACTION_FALLBACK_CHARS);
 }
 
 export function sliceTurns(turns: TranscriptTurn[]): SlicedTurn[] {
-  const ordered = [...turns].sort((a, b) => a.index - b.index);
+  const list = Array.isArray(turns) ? turns : [];
+  const ordered = list
+    .filter((t): t is TranscriptTurn => !!t && typeof t === "object")
+    .map((t, i) => (typeof t.index === "number" && Number.isFinite(t.index) ? t : { ...t, index: i }))
+    .sort((a, b) => a.index - b.index);
   const out = new Map<number, SlicedTurn>();
 
   for (let i = 0; i < ordered.length; i++) {
     const t = ordered[i]!;
 
     if (t.role === "user") {
-      const text = clean(t.text ?? "", MAX_USER_CHARS);
+      const text = clean(str(t.text), MAX_USER_CHARS);
       if (text) out.set(t.index, { index: t.index, kind: "user_message", text });
       continue;
     }
 
     if (t.role === "assistant" && isQuestionTurn(t)) {
-      const body = t.text?.trim() ? t.text : describeAction(t);
+      const body = str(t.text).trim() ? str(t.text) : describeAction(t);
       const text = clean(body, MAX_AGENT_CHARS);
       if (text) out.set(t.index, { index: t.index, kind: "agent_question", text });
     }
@@ -122,7 +145,7 @@ export function sliceTurns(turns: TranscriptTurn[]): SlicedTurn[] {
   // (c) the assistant action immediately before a user correction.
   for (let i = 0; i < ordered.length; i++) {
     const t = ordered[i]!;
-    if (t.role !== "user" || !looksLikeCorrection(t.text ?? "")) continue;
+    if (t.role !== "user" || !looksLikeCorrection(str(t.text))) continue;
     let j = i - 1;
     while (j >= 0 && ordered[j]!.role === "tool_result") j--;
     const prev = ordered[j];

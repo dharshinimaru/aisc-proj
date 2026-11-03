@@ -277,7 +277,7 @@ describe("integration: adaptTurns -> sliceTurns", () => {
     const sliced = sliceTurns(adaptTurns(session) as TranscriptTurn[]);
     expect(sliced).toEqual([
       { index: 0, kind: "user_message", text: "Please add a redis cache to the API layer." },
-      { index: 1, kind: "agent_action_before_correction", text: "Bash: npm install redis" },
+      { index: 1, kind: "agent_action_before_correction", text: "Bash: ran npm install redis" },
       { index: 3, kind: "user_message", text: "No, use a Map instead of redis." },
       { index: 4, kind: "agent_question", text: "Which eviction policy should the Map use?" },
     ]);
@@ -289,5 +289,63 @@ describe("integration: adaptTurns -> sliceTurns", () => {
     expect(JSON.stringify(adapted)).not.toContain(SENTINEL);
     expect(JSON.stringify(sliced)).not.toContain(SENTINEL);
     expect(JSON.stringify(sliced)).not.toContain(PERM_SENTINEL);
+  });
+});
+
+describe("adaptTurns: malformed input (N3)", () => {
+  it("never throws on null elements, non-string text, missing fields", () => {
+    const bad = [
+      null,
+      undefined,
+      5,
+      "str",
+      { role: "user", isHuman: true, text: 5 },
+      { role: "user", isHuman: true, text: null },
+      { role: "assistant", text: null, toolUses: null, toolResults: "x" },
+      { role: "assistant", text: 7, toolUses: [null, { name: 5 }, { id: "x" }] },
+      { role: "user", isHuman: true },
+      {},
+    ] as unknown as TrackATurn[];
+    expect(() => adaptTurns(bad)).not.toThrow();
+    expect(() => adaptSessions(bad)).not.toThrow();
+    expect(adaptTurns(bad).every((t) => typeof t.text === "string")).toBe(true);
+    expect(() => adaptTurns(null as unknown as TrackATurn[])).not.toThrow();
+  });
+});
+
+describe("adaptTurns: tool input minimization (N4)", () => {
+  it("drops Write content and Edit old/new strings", () => {
+    const out = adaptTurns([
+      assistant("", [{ id: "1", name: "Write", input: { file_path: "src/a.ts", content: "WRITE_SENTINEL" } }]),
+      assistant("", [
+        { id: "2", name: "Edit", input: { file_path: "src/b.ts", old_string: "OLD_SENTINEL", new_string: "NEW_SENTINEL" } },
+      ]),
+    ]);
+    const json = JSON.stringify(out);
+    for (const s of ["WRITE_SENTINEL", "OLD_SENTINEL", "NEW_SENTINEL"]) expect(json).not.toContain(s);
+    expect(out[0]!.toolUse!.input).toEqual({ file_path: "src/a.ts" });
+    expect(out[1]!.toolUse!.input).toEqual({ file_path: "src/b.ts" });
+  });
+
+  it("drops unlisted keys such as pattern, query, env", () => {
+    const out = adaptTurns([
+      assistant("", [{ id: "1", name: "Grep", input: { pattern: "PAT_SENTINEL", path: "src", extra: "EXTRA_SENTINEL" } }]),
+    ]);
+    expect(out[0]!.toolUse!.input).toEqual({ path: "src" });
+    expect(JSON.stringify(out)).not.toContain("SENTINEL");
+  });
+
+  it("keeps only question strings for AskUserQuestion", () => {
+    const out = adaptTurns([
+      assistant("", [
+        {
+          id: "1",
+          name: "AskUserQuestion",
+          input: { questions: [{ question: "Which db?", options: [{ label: "OPT_SENTINEL" }], secret: "S_SENTINEL" }] },
+        },
+      ]),
+    ]);
+    expect(out[0]!.toolUse!.input).toEqual({ questions: [{ question: "Which db?" }] });
+    expect(JSON.stringify(out)).not.toContain("SENTINEL");
   });
 });

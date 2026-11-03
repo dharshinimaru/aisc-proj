@@ -93,7 +93,7 @@ describe("sliceTurns: action before correction", () => {
       toolResult(2, "added 1 package in 2s"),
       user(3, "No, use pg"),
     ]);
-    expect(out).toContainEqual({ index: 1, kind: "agent_action_before_correction", text: "Bash: npm install redis" });
+    expect(out).toContainEqual({ index: 1, kind: "agent_action_before_correction", text: "Bash: ran npm install redis" });
   });
 
   it("emits an Edit action one-liner using the file path only", () => {
@@ -184,9 +184,14 @@ describe("redaction", () => {
     expect(text).toContain("[REDACTED:email]");
   });
 
-  it("redacts secrets inside an agent action command", () => {
+  it("redacts secrets inside a Bash description", () => {
     const out = sliceTurns([
-      bash(0, "git config user.email bob@example.com && echo AKIAIOSFODNN7EXAMPLE"),
+      {
+        index: 0,
+        role: "assistant",
+        text: "",
+        toolUse: { name: "Bash", input: { description: "set email bob@example.com key AKIAIOSFODNN7EXAMPLE", command: "x" } },
+      },
       user(1, "No, use pg"),
     ]);
     const action = out.find((o) => o.index === 0)!;
@@ -195,6 +200,21 @@ describe("redaction", () => {
     expect(action.text).not.toContain("bob@example.com");
     expect(action.text).toContain("[REDACTED:aws_key]");
     expect(action.text).toContain("[REDACTED:email]");
+  });
+
+  it("never emits a raw Bash command", () => {
+    const out = sliceTurns([bash(0, "mysql -pHunter2Pass -e 'select * from users'"), user(1, "No, use pg")]);
+    const json = JSON.stringify(out);
+    expect(json).not.toContain("Hunter2Pass");
+    expect(json).not.toContain("select * from users");
+  });
+
+  it("emits only path-like targets for non-Bash tools", () => {
+    const out = sliceTurns([
+      { index: 0, role: "assistant", text: "", toolUse: { name: "Grep", input: { pattern: "PAT_SENTINEL", query: "Q_SENTINEL", description: "D_SENTINEL" } } },
+      user(1, "No, stop"),
+    ]);
+    expect(out.find((o) => o.index === 0)!.text).toBe("Grep");
   });
 });
 
@@ -292,5 +312,48 @@ describe("privacy: Edit/Write payloads never leave the slice", () => {
       },
     ]);
     expect(JSON.stringify(out)).not.toContain("QPAYLOAD_DEF");
+  });
+});
+
+describe("code removal beyond fences (B4)", () => {
+  it("removes indented code blocks", () => {
+    const out = sliceTurns([
+      user(0, "fix this:\n    def charge(card):\n        api.post(card, secret_sauce)\n        return 42"),
+    ]);
+    expect(out[0]!.text).not.toContain("secret_sauce");
+    expect(out[0]!.text).toContain("fix this");
+  });
+
+  it("removes code-like inline backtick spans but keeps short identifiers", () => {
+    const out = sliceTurns([
+      user(0, "use `redis` in `src/a.ts` not `const x = api.call(secret_sauce)` or `aVeryLongInlineIdentifierName`"),
+    ]);
+    const t = out[0]!.text;
+    expect(t).toContain("`redis`");
+    expect(t).toContain("`src/a.ts`");
+    expect(t).not.toContain("secret_sauce");
+    expect(t).not.toContain("aVeryLongInlineIdentifierName");
+    expect(t).toContain("[code omitted]");
+  });
+});
+
+describe("malformed input (N3)", () => {
+  it("never throws and skips junk", () => {
+    const bad = [
+      null,
+      undefined,
+      7,
+      { index: 0, role: "user", text: 5 },
+      { index: 1, role: "user", text: null },
+      { index: 2, role: "assistant" },
+      { index: 3, role: "assistant", text: 9, toolUse: { name: "Bash", input: { command: 5 } } },
+      { index: 4, role: "user" },
+      { index: 5, role: "user", text: "No, stop" },
+      {},
+    ] as unknown as TranscriptTurn[];
+    expect(() => sliceTurns(bad)).not.toThrow();
+    expect(sliceTurns(bad).some((s) => s.text === "No, stop")).toBe(true);
+    expect(() => sliceTurns(null as unknown as TranscriptTurn[])).not.toThrow();
+    expect(() => looksLikeCorrection(5 as unknown as string)).not.toThrow();
   });
 });
