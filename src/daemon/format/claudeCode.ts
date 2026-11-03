@@ -1,0 +1,90 @@
+import type { HookAction, NativeHookOutput } from "../../shared/schema.js";
+
+const NOOP: NativeHookOutput = { exitCode: 0 };
+
+function json(obj: unknown): NativeHookOutput {
+  return { stdout: JSON.stringify(obj), exitCode: 0 };
+}
+
+function nonEmpty(s: unknown): s is string {
+  return typeof s === "string" && s.length > 0;
+}
+
+/**
+ * Format a HookAction as Claude Code native hook output.
+ * Fails open: never throws; anything unexpected yields { exitCode: 0 } with no output.
+ */
+export function formatClaudeCode(
+  nativeEvent: string,
+  action: HookAction,
+  opts?: { stopHookActive?: boolean },
+): NativeHookOutput {
+  try {
+    if (!action || action.action === "allow") return { exitCode: 0 };
+
+    switch (nativeEvent) {
+      case "Stop":
+        // Loop guard: never block again when already continuing from a Stop hook.
+        if (opts?.stopHookActive) return { exitCode: 0 };
+        if (action.action === "answer" && nonEmpty(action.answer)) {
+          return json({ decision: "block", reason: action.answer });
+        }
+        return { exitCode: 0 };
+
+      case "PreToolUse": {
+        if (action.action === "deny" && nonEmpty(action.reason)) {
+          return json({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: action.reason,
+            },
+          });
+        }
+        if (action.action === "answer" && nonEmpty(action.answer)) {
+          return json({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: action.answer,
+            },
+          });
+        }
+        if (action.action === "inject" && nonEmpty(action.context)) {
+          return json({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              additionalContext: action.context,
+            },
+          });
+        }
+        return { exitCode: 0 };
+      }
+
+      case "PermissionRequest":
+        if (action.action === "deny" && nonEmpty(action.reason)) {
+          return json({
+            hookSpecificOutput: {
+              hookEventName: "PermissionRequest",
+              decision: { behavior: "deny", message: action.reason },
+            },
+          });
+        }
+        return { exitCode: 0 };
+
+      case "SessionStart":
+      case "UserPromptSubmit":
+        if (action.action === "inject" && nonEmpty(action.context)) {
+          return { stdout: action.context, exitCode: 0 };
+        }
+        return { exitCode: 0 };
+
+      // PreCompact (snapshot stored by daemon), PostToolUse, SessionEnd,
+      // Notification, and unknown events: no output.
+      default:
+        return { exitCode: 0 };
+    }
+  } catch {
+    return { ...NOOP };
+  }
+}
