@@ -580,6 +580,26 @@ export function extractDecisions(turns: Turn[], opts: { userId?: string } = {}):
   return out;
 }
 
+export interface SessionDecisions {
+  sessionId: string;
+  startedAt: string;
+  decisions: Decision[];
+}
+
+/**
+ * Same extraction as extractDecisions, grouped per session. `startedAt` is the timestamp of the
+ * session's first turn. Sorted by startedAt (stable); sessions with no decisions are omitted.
+ */
+export function extractDecisionsBySession(turns: Turn[], opts: { userId?: string } = {}): SessionDecisions[] {
+  const out: SessionDecisions[] = [];
+  for (const group of groupBySession(turns)) {
+    const decisions = extractDecisions(group, opts);
+    if (decisions.length === 0) continue;
+    out.push({ sessionId: group[0]!.sessionId, startedAt: group[0]!.timestamp, decisions });
+  }
+  return out.sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0));
+}
+
 /** Pure diagnostics for extraction coverage. */
 export function extractionStats(turns: Turn[]): {
   humanTurns: number;

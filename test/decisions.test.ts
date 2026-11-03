@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { parseTranscriptText, type Turn } from "../src/ingest/claudeTranscripts.js";
-import { extractDecisions, extractionStats, redactSummary } from "../src/ingest/decisions.js";
+import { extractDecisions, extractDecisionsBySession, extractionStats, redactSummary } from "../src/ingest/decisions.js";
 import type { Decision } from "../src/shared/schema.js";
 
 const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/transcripts/", import.meta.url));
@@ -760,5 +760,80 @@ describe("extractDecisions / free-text length and shape under stress", () => {
       }
     });
     expect(checked).toBeGreaterThan(0);
+  });
+});
+
+describe("extractDecisionsBySession", () => {
+  const TS_A = "2026-03-01T10:00:00.000Z";
+  const TS_B = "2026-03-05T10:00:00.000Z";
+  const QUESTION = "Should I use Redis or an in-memory cache?";
+
+  /** A session with one decision: the agent asks, the user answers "ok" (accepts the proposal). */
+  const answeredSession = (sid: string, ts: string): Turn[] => {
+    const at = (t: Turn): Turn => ({ ...t, sessionId: sid, timestamp: ts });
+    return [
+      at(human(`${sid}-h1`, "Add a cache for lookups")),
+      at(assistant(`${sid}-a1`, QUESTION)),
+      at(human(`${sid}-h2`, "ok")),
+    ];
+  };
+  /** A session with a single human turn: the first human turn is never a decision. */
+  const emptySession = (sid: string, ts: string): Turn[] => [
+    { ...human(`${sid}-h1`, "Hello there"), sessionId: sid, timestamp: ts },
+  ];
+
+  it("groups decisions per session, matching extractDecisions on each session's turns", () => {
+    const a = answeredSession("sess-A", TS_A);
+    const b = answeredSession("sess-B", TS_B);
+    const out = extractDecisionsBySession([...a, ...b, ...emptySession("sess-E", TS_B)]);
+    expect(out.map((s) => s.sessionId)).toEqual(["sess-A", "sess-B"]);
+    expect(out[0]!.decisions.map((d) => d.id)).toEqual(extractDecisions(a).map((d) => d.id));
+    expect(out[1]!.decisions.map((d) => d.id)).toEqual(extractDecisions(b).map((d) => d.id));
+    expect(out[0]!.decisions).toHaveLength(1);
+    expect(out[0]!.decisions[0]?.chosen).toBe("Redis");
+  });
+
+  it("startedAt is the timestamp of the session's first turn", () => {
+    const out = extractDecisionsBySession(answeredSession("sess-A", TS_A));
+    expect(out).toHaveLength(1);
+    expect(out[0]!.startedAt).toBe(TS_A);
+  });
+
+  it("sorts sessions by startedAt, whatever the input order", () => {
+    const a = answeredSession("sess-A", TS_A);
+    const b = answeredSession("sess-B", TS_B);
+    const out = extractDecisionsBySession([...b, ...a]);
+    expect(out.map((s) => s.sessionId)).toEqual(["sess-A", "sess-B"]);
+    expect(out.map((s) => s.startedAt)).toEqual([TS_A, TS_B]);
+  });
+
+  it("sort is stable: sessions with the same startedAt keep their input order", () => {
+    const x = answeredSession("sess-X", TS_A);
+    const y = answeredSession("sess-Y", TS_A);
+    expect(extractDecisionsBySession([...x, ...y]).map((s) => s.sessionId)).toEqual(["sess-X", "sess-Y"]);
+    expect(extractDecisionsBySession([...y, ...x]).map((s) => s.sessionId)).toEqual(["sess-Y", "sess-X"]);
+  });
+
+  it("omits sessions with no decisions", () => {
+    expect(extractDecisionsBySession(emptySession("sess-E", TS_A))).toEqual([]);
+    const out = extractDecisionsBySession([...emptySession("sess-E", TS_A), ...answeredSession("sess-A", TS_B)]);
+    expect(out.map((s) => s.sessionId)).toEqual(["sess-A"]);
+  });
+
+  it("flattening the per-session output equals extractDecisions on the same turns", () => {
+    const turns = [
+      ...answeredSession("sess-A", TS_A),
+      ...emptySession("sess-E", TS_A),
+      ...answeredSession("sess-B", TS_B),
+    ];
+    const flat = extractDecisionsBySession(turns).flatMap((s) => s.decisions);
+    expect(flat).toEqual(extractDecisions(turns));
+  });
+
+  it("when input order differs from time order, flattening yields the same decisions (by id)", () => {
+    const turns = [...answeredSession("sess-B", TS_B), ...answeredSession("sess-A", TS_A)];
+    const flat = extractDecisionsBySession(turns).flatMap((s) => s.decisions);
+    const byId = (ds: Decision[]): Decision[] => [...ds].sort((p, q) => (p.id < q.id ? -1 : p.id > q.id ? 1 : 0));
+    expect(byId(flat)).toEqual(byId(extractDecisions(turns)));
   });
 });

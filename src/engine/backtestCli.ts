@@ -1,12 +1,13 @@
 /**
- * Run the backtest against local Claude Code transcripts. Prints counts and aggregates only;
- * never prints transcript text and never writes files.
+ * Run the rolling backtest against local Claude Code transcripts. Prints counts and aggregates
+ * only; never prints transcript text and never writes files.
  */
 import { findTranscriptFiles, parseTranscriptFile } from "../ingest/claudeTranscripts.js";
-import { extractDecisions } from "../ingest/decisions.js";
+import { extractDecisionsBySession } from "../ingest/decisions.js";
 import { createAnthropicLlm } from "./llm.js";
-import { formatReport, runBacktest } from "./backtest.js";
-import type { Decision } from "../shared/schema.js";
+import { formatReport, runRollingBacktest } from "./backtest.js";
+
+const MIN_DECISIONS = 30;
 
 async function main(): Promise<void> {
   if (!process.env.ANTHROPIC_API_KEY) {
@@ -15,16 +16,21 @@ async function main(): Promise<void> {
   }
   const files = await findTranscriptFiles();
   console.log(`Found ${files.length} transcript files.`);
-  const decisions: Decision[] = [];
-  for (const f of files) {
-    decisions.push(...extractDecisions(await parseTranscriptFile(f)));
-  }
-  console.log(`Extracted ${decisions.length} decisions.`);
-  if (decisions.length === 0) {
-    console.error("No decisions found; nothing to backtest.");
+  const sessions = [];
+  for (const f of files) sessions.push(...extractDecisionsBySession(await parseTranscriptFile(f)));
+  sessions.sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0));
+  const total = sessions.reduce((n, s) => n + s.decisions.length, 0);
+  console.log(`Extracted ${total} decisions across ${sessions.length} sessions.`);
+  if (total < MIN_DECISIONS) {
+    console.error(`Only ${total} decisions (need at least ${MIN_DECISIONS}); not enough history to backtest.`);
     process.exit(1);
   }
-  const report = await runBacktest(decisions, { llm: createAnthropicLlm() });
+  const report = await runRollingBacktest(sessions, {
+    llm: createAnthropicLlm(),
+    onProgress: (p) => console.error(`session ${p.session}/${p.sessions}, ${p.predictions} predictions so far`),
+  });
+  console.log("");
+  console.log(`LLM calls made: ${report.llmCalls.total} (rules ${report.llmCalls.rules}, predict ${report.llmCalls.predict}, judge ${report.llmCalls.judge})`);
   console.log("");
   console.log(formatReport(report));
 }
