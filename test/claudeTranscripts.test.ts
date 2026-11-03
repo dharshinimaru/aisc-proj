@@ -59,7 +59,7 @@ describe("parseTranscriptText / simple.jsonl", () => {
     expect(toolResultTurn.role).toBe("user");
     expect(toolResultTurn.isHuman).toBe(false);
     expect(toolResultTurn.toolResults).toEqual([
-      { toolUseId: "toolu_s01", isError: false },
+      { toolUseId: "toolu_s01", isError: false, content: "server.ts\nroutes.ts" },
     ]);
     expect(toolResultTurn.toolUses).toEqual([]);
   });
@@ -123,7 +123,14 @@ describe("parseTranscriptText / question.jsonl", () => {
     const turns = await parseTranscriptFile(fixture("question.jsonl"));
     const answer = turns[4];
     expect(answer.isHuman).toBe(false);
-    expect(answer.toolResults).toEqual([{ toolUseId: "toolu_ask1", isError: false }]);
+    expect(answer.toolResults).toEqual([
+      {
+        toolUseId: "toolu_ask1",
+        isError: false,
+        content:
+          'User has answered your questions: "Which eviction policy should the cache use?"="LRU". You can now continue with the user\'s answers in mind.',
+      },
+    ]);
     expect(answer.text).toBe("");
   });
 });
@@ -147,7 +154,7 @@ describe("parseTranscriptText / correction.jsonl", () => {
   it("marks the tool_result for the install as non-human", async () => {
     const turns = await parseTranscriptFile(fixture("correction.jsonl"));
     expect(turns[2].isHuman).toBe(false);
-    expect(turns[2].toolResults).toEqual([{ toolUseId: "toolu_c01", isError: false }]);
+    expect(turns[2].toolResults).toEqual([{ toolUseId: "toolu_c01", isError: false, content: "added 1 package in 2s" }]);
   });
 
   it("captures the user's correction as the final human turn", async () => {

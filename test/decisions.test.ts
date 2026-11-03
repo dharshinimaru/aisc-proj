@@ -1,0 +1,408 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { parseTranscriptText, type Turn } from "../src/ingest/claudeTranscripts.js";
+import { extractDecisions, redactSummary } from "../src/ingest/decisions.js";
+
+const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/transcripts/", import.meta.url));
+const fixtureTurns = (name: string): Turn[] =>
+  parseTranscriptText(readFileSync(join(FIXTURE_DIR, name), "utf8"));
+
+const CWD = "/home/test/proj-alpha";
+const REPO = "proj-alpha";
+const SESSION = "sess-synth-0001";
+const TS = "2026-03-01T10:00:00.000Z";
+
+function human(uuid: string, text: string, extra: Partial<Turn> = {}): Turn {
+  return {
+    sessionId: SESSION,
+    uuid,
+    timestamp: TS,
+    role: "user",
+    text,
+    toolUses: [],
+    toolResults: [],
+    isHuman: true,
+    cwd: CWD,
+    repo: REPO,
+    ...extra,
+  };
+}
+
+function assistant(uuid: string, text: string, toolUses: Turn["toolUses"] = []): Turn {
+  return {
+    sessionId: SESSION,
+    uuid,
+    timestamp: TS,
+    role: "assistant",
+    text,
+    toolUses,
+    toolResults: [],
+    isHuman: false,
+    cwd: CWD,
+    repo: REPO,
+  };
+}
+
+function toolResultTurn(uuid: string, toolUseId: string, content: string, isError = false): Turn {
+  return {
+    sessionId: SESSION,
+    uuid,
+    timestamp: TS,
+    role: "user",
+    text: "",
+    toolUses: [],
+    toolResults: [{ toolUseId, isError, content }],
+    isHuman: false,
+    cwd: CWD,
+    repo: REPO,
+  };
+}
+
+// ─── (1) redactSummary ────────────────────────────────────────────────
+
+describe("redactSummary", () => {
+  it("replaces fenced code blocks with [code]", () => {
+    const out = redactSummary("Run this:\n```bash\nrm -rf build\n```\ndone");
+    expect(out).toContain("[code]");
+    expect(out).not.toContain("rm -rf");
+    expect(out).toBe("Run this: [code] done");
+  });
+
+  it("replaces email addresses with [email]", () => {
+    const out = redactSummary("ping dev.person@example.com today");
+    expect(out).toBe("ping [email] today");
+    expect(out).not.toContain("example.com");
+  });
+
+  it("replaces URLs carrying credentials with [url]", () => {
+    const out = redactSummary("clone https://user:hunter2@git.example.com/org/repo");
+    expect(out).toBe("clone [url]");
+    expect(out).not.toContain("hunter2");
+  });
+
+  it("reduces plain URLs to their authority", () => {
+    expect(redactSummary("see https://example.com/docs/page")).toBe("see example.com");
+  });
+
+  it("replaces sk- style keys with [key]", () => {
+    const out = redactSummary("use sk-abcdef1234567890 for auth");
+    expect(out).toContain("[key]");
+    expect(out).not.toContain("sk-abcdef");
+  });
+
+  it("replaces ghp_ GitHub tokens with [key]", () => {
+    const out = redactSummary("token ghp_abcdefghijklmnopqrstuvwxyz0123");
+    expect(out).toBe("token [key]");
+    expect(out).not.toContain("ghp_");
+  });
+
+  it("reduces absolute posix paths to their basename", () => {
+    expect(redactSummary("edit /home/test/proj-alpha/src/server.ts now")).toBe("edit server.ts now");
+  });
+
+  it("reduces ~ paths to their basename", () => {
+    expect(redactSummary("open ~/code/app/config.json")).toBe("open config.json");
+  });
+
+  it("replaces .env paths with [file]", () => {
+    const out = redactSummary("open /home/test/proj-alpha/.env please");
+    expect(out).toBe("open [file] please");
+    expect(out).not.toContain("proj-alpha");
+  });
+
+  it("replaces long hex tokens with [token]", () => {
+    const out = redactSummary("commit 9f86d081884c7d659a2feaa0c55ad015b2c1f0e4 landed");
+    expect(out).toBe("commit [token] landed");
+  });
+
+  it("collapses multi-line input to a single line", () => {
+    const out = redactSummary("first line\nsecond line\r\n\tthird");
+    expect(out).toBe("first line second line third");
+    expect(out).not.toMatch(/[\r\n\t]/);
+  });
+
+  it("leaves short plain text unchanged", () => {
+    expect(redactSummary("in-memory is fine")).toBe("in-memory is fine");
+  });
+
+  it("truncates to max length with a trailing ellipsis", () => {
+    const long = "word ".repeat(40).trim();
+    const out = redactSummary(long);
+    expect(out.length).toBeLessThanOrEqual(80);
+    expect(out.endsWith("…")).toBe(true);
+  });
+
+  it("respects a custom max length", () => {
+    const out = redactSummary("alpha beta gamma delta epsilon zeta eta theta", 20);
+    expect(out.length).toBeLessThanOrEqual(20);
+    expect(out.endsWith("…")).toBe(true);
+  });
+
+  it("does not add an ellipsis when text fits exactly", () => {
+    const text = "alpha beta gamma";
+    expect(redactSummary(text, text.length)).toBe(text);
+  });
+});
+
+// ─── (2) extractDecisions over existing fixtures ──────────────────────
+
+describe("extractDecisions / question.jsonl", () => {
+  const decisions = extractDecisions(fixtureTurns("question.jsonl"));
+
+  it("yields two decisions: a text question and an AskUserQuestion answer", () => {
+    expect(decisions).toHaveLength(2);
+  });
+
+  it("records the AskUserQuestion answer as chosen LRU with both options", () => {
+    const d = decisions.find((x) => x.chosen === "LRU");
+    expect(d).toBeDefined();
+    expect(d?.options).toEqual(["LRU", "TTL only"]);
+    expect(d?.proposed).toBe("LRU");
+    expect(d?.signal).toBe("answer");
+    expect(d?.chosenBy).toBe("user");
+    expect(d?.outcome).toEqual({ status: "kept" });
+    expect(d?.timestamp).toBe("2026-03-01T10:00:20.000Z");
+  });
+
+  it("records the text question with options containing Redis", () => {
+    const d = decisions.find((x) => x.options.includes("Redis"));
+    expect(d).toBeDefined();
+    expect(d?.proposed).toBe("Redis");
+    expect(d?.signal).toBe("answer");
+    expect(d?.timestamp).toBe("2026-03-01T10:00:10.000Z");
+  });
+});
+
+describe("extractDecisions / correction.jsonl", () => {
+  const decisions = extractDecisions(fixtureTurns("correction.jsonl"));
+
+  it("yields exactly one correction decision", () => {
+    expect(decisions).toHaveLength(1);
+  });
+
+  it("records the rejected action with signal correction and reverted outcome", () => {
+    const [d] = decisions;
+    expect(d?.signal).toBe("correction");
+    expect(d?.proposed).toBe("Bash: npm install");
+    expect(d?.type).toBe("library_choice");
+    expect(d?.outcome.status).toBe("reverted");
+    expect(d?.options).toEqual([]);
+    expect(d?.chosenBy).toBe("user");
+  });
+});
+
+describe("extractDecisions / no-decision fixtures", () => {
+  it("simple.jsonl yields no decisions", () => {
+    expect(extractDecisions(fixtureTurns("simple.jsonl"))).toEqual([]);
+  });
+
+  it("noise.jsonl yields no decisions", () => {
+    expect(extractDecisions(fixtureTurns("noise.jsonl"))).toEqual([]);
+  });
+});
+
+// ─── (3) inline synthetic turns ───────────────────────────────────────
+
+describe("extractDecisions / synthetic turns", () => {
+  const QUESTION = "Should I use Redis or an in-memory cache?";
+
+  describe("yes/ok replies", () => {
+    it.each(["yes", "ok", "sure"])("maps %s to the proposed option", (reply) => {
+      const decisions = extractDecisions([
+        human("h1", "Add a cache for lookups"),
+        assistant("a1", QUESTION),
+        human("h2", reply),
+      ]);
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]?.proposed).toBe("Redis");
+      expect(decisions[0]?.chosen).toBe("Redis");
+      expect(decisions[0]?.chosen).toBe(decisions[0]?.proposed);
+    });
+  });
+
+  describe("numbered option replies", () => {
+    const LIST = "Which approach should I take?\n1. Use Redis\n2. Use in-memory map";
+
+    it.each(["2", "option 2"])("maps reply %s to the second listed option", (reply) => {
+      const decisions = extractDecisions([
+        human("h1", "Add a cache for lookups"),
+        assistant("a1", LIST),
+        human("h2", reply),
+      ]);
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]?.options).toEqual(["Use Redis", "Use in-memory map"]);
+      expect(decisions[0]?.chosen).toBe("Use in-memory map");
+    });
+  });
+
+  describe("revert signal", () => {
+    it("classifies 'actually, revert that' as signal revert", () => {
+      const decisions = extractDecisions([
+        human("h1", "Add a helper"),
+        assistant("a1", "I'll add it.", [{ id: "t1", name: "Edit", input: { file_path: "/home/test/proj-alpha/src/utils.ts" } }]),
+        human("h2", "actually, revert that"),
+      ]);
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]?.signal).toBe("revert");
+      expect(decisions[0]?.outcome.status).toBe("reverted");
+      expect(decisions[0]?.proposed).toBe("Edit: utils.ts");
+    });
+  });
+
+  describe("long human replies", () => {
+    const longReply = "yes, go with that. " + "The reasoning here is long and detailed. ".repeat(8);
+
+    it("produces no decision for a >300 char reply to a text question", () => {
+      expect(longReply.length).toBeGreaterThan(300);
+      expect(longReply.length).toBeLessThan(600);
+      const decisions = extractDecisions([
+        human("h1", "Add a cache for lookups"),
+        assistant("a1", QUESTION),
+        human("h2", longReply),
+      ]);
+      expect(decisions).toEqual([]);
+    });
+
+    it("control: the same question with a short reply does produce a decision", () => {
+      const decisions = extractDecisions([
+        human("h1", "Add a cache for lookups"),
+        assistant("a1", QUESTION),
+        human("h2", "yes"),
+      ]);
+      expect(decisions).toHaveLength(1);
+    });
+  });
+
+  describe("each human turn is used at most once", () => {
+    it("does not reuse a question for a second human reply", () => {
+      const decisions = extractDecisions([
+        human("h1", "Add a cache for lookups"),
+        assistant("a1", QUESTION),
+        human("h2", "yes"),
+        human("h3", "yes"),
+      ]);
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]?.chosen).toBe("Redis");
+    });
+
+    it("tool results do not close the question window", () => {
+      const decisions = extractDecisions([
+        human("h1", "Add a cache for lookups"),
+        assistant("a1", QUESTION),
+        toolResultTurn("r1", "t-unrelated", "ok"),
+        human("h2", "yes"),
+      ]);
+      expect(decisions).toHaveLength(1);
+    });
+  });
+
+  describe("privacy in answers", () => {
+    it("redacts secrets and paths in a free-text answer", () => {
+      const decisions = extractDecisions([
+        human("h1", "Add a cache for lookups"),
+        assistant("a1", QUESTION),
+        human("h2", "in-memory, key sk-abcdef1234567890 is in /home/test/proj-alpha/.env"),
+      ]);
+      expect(decisions).toHaveLength(1);
+      const chosen = decisions[0]?.chosen ?? "";
+      expect(chosen).toContain("[key]");
+      expect(chosen).toContain("[file]");
+      expect(chosen).not.toContain("sk-abcdef");
+      expect(chosen).not.toContain("proj-alpha");
+    });
+  });
+
+  describe("determinism", () => {
+    it("produces identical output, including ids, on repeated runs", () => {
+      const build = (): Turn[] => [
+        human("h1", "Add a cache for lookups"),
+        assistant("a1", QUESTION),
+        human("h2", "yes"),
+        assistant("a2", "I'll add it.", [{ id: "t1", name: "Edit", input: { file_path: "/x/y/utils.ts" } }]),
+        human("h3", "actually, revert that"),
+      ];
+      const first = extractDecisions(build());
+      const second = extractDecisions(build());
+      expect(first).toHaveLength(2);
+      expect(second).toEqual(first);
+      expect(new Set(first.map((d) => d.id)).size).toBe(first.length);
+      for (const d of first) expect(d.id).toMatch(/^[0-9a-f]{40}$/);
+    });
+
+    it("produces identical output on repeated runs over fixtures", () => {
+      const turns = fixtureTurns("question.jsonl");
+      expect(extractDecisions(turns)).toEqual(extractDecisions(turns));
+    });
+  });
+
+  describe("record invariants", () => {
+    const sources: Array<[string, Turn[]]> = [
+      ["question.jsonl", fixtureTurns("question.jsonl")],
+      ["correction.jsonl", fixtureTurns("correction.jsonl")],
+      ["simple.jsonl", fixtureTurns("simple.jsonl")],
+      ["noise.jsonl", fixtureTurns("noise.jsonl")],
+      [
+        "synthetic-yes",
+        [human("h1", "Add a cache for lookups"), assistant("a1", QUESTION), human("h2", "yes")],
+      ],
+      [
+        "synthetic-list",
+        [
+          human("h1", "Add a cache"),
+          assistant("a1", "Which approach should I take?\n1. Use Redis\n2. Use in-memory map"),
+          human("h2", "2"),
+        ],
+      ],
+      [
+        "synthetic-revert",
+        [
+          human("h1", "Add a helper"),
+          assistant("a1", "I'll add it.", [{ id: "t1", name: "Edit", input: { file_path: "/x/y/utils.ts" } }]),
+          human("h2", "actually, revert that"),
+        ],
+      ],
+    ];
+
+    const all = sources.flatMap(([label, turns]) =>
+      extractDecisions(turns).map((d) => ({ label, d })),
+    );
+
+    it("collects a non-trivial set of decisions to check", () => {
+      expect(all.length).toBeGreaterThanOrEqual(6);
+    });
+
+    it("every decision has source history and agent claude_code", () => {
+      for (const { label, d } of all) {
+        expect({ label, source: d.source, agent: d.agent }).toEqual({
+          label,
+          source: "history",
+          agent: "claude_code",
+        });
+      }
+    });
+
+    it("no decision carries prediction or correct", () => {
+      for (const { label, d } of all) {
+        expect({ label, hasPrediction: "prediction" in d, hasCorrect: "correct" in d }).toEqual({
+          label,
+          hasPrediction: false,
+          hasCorrect: false,
+        });
+      }
+    });
+
+    it("free-text fields are at most 80 chars and single-line", () => {
+      for (const { label, d } of all) {
+        const fields: string[] = [...d.options];
+        if (d.proposed !== undefined) fields.push(d.proposed);
+        if (d.chosen !== undefined) fields.push(d.chosen);
+        for (const f of fields) {
+          expect(f.length, `${label}: ${JSON.stringify(f)}`).toBeLessThanOrEqual(80);
+          expect(f, `${label}: ${JSON.stringify(f)}`).not.toMatch(/[\r\n]/);
+        }
+      }
+    });
+  });
+});

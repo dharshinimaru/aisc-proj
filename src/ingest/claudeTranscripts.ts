@@ -16,6 +16,8 @@ export interface ToolUse {
 export interface ToolResult {
   toolUseId: string;
   isError: boolean;
+  /** tool_result text, capped at 600 chars. In memory only. */
+  content?: string;
 }
 
 export interface Turn {
@@ -45,6 +47,22 @@ const SKIP_TYPES = new Set([
 const NON_HUMAN_PREFIXES = ["<command-name>", "<local-command", "<system-reminder>"];
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+function resultText(c: unknown): string {
+  let t = "";
+  if (typeof c === "string") t = c;
+  else if (Array.isArray(c)) {
+    t = c
+      .map((b) =>
+        b && typeof b === "object" && typeof (b as Record<string, unknown>).text === "string"
+          ? ((b as Record<string, string>).text as string)
+          : "",
+      )
+      .filter(Boolean)
+      .join("\n");
+  }
+  return t.slice(0, 600);
+}
 
 function parseLine(line: string): Turn | null {
   let obj: unknown;
@@ -77,7 +95,12 @@ function parseLine(line: string): Turn | null {
       } else if (block.type === "tool_use") {
         toolUses.push({ id: str(block.id), name: str(block.name), input: block.input });
       } else if (block.type === "tool_result") {
-        toolResults.push({ toolUseId: str(block.tool_use_id), isError: block.is_error === true });
+        const content = resultText(block.content);
+        toolResults.push({
+          toolUseId: str(block.tool_use_id),
+          isError: block.is_error === true,
+          ...(content ? { content } : {}),
+        });
       }
       // thinking and other blocks are excluded
     }
