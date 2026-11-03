@@ -1,16 +1,30 @@
 #!/usr/bin/env node
 /**
- * Local daemon. STUB — Track B owns this file.
- *
- * Current behavior: accepts every event, allows everything (watch-only).
- * Track B replaces the handler with: normalize → engine → format, plus SQLite storage.
- * Keep the request/response shapes from src/shared/api.ts.
+ * Local daemon (Track B). Watch-only for now: normalize -> store -> decide -> format.
+ * Privacy: never log payloads or prompt text.
  */
 
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { DEFAULT_PORT, type EventRequest, type EventResponse, type HealthResponse } from "../shared/api.js";
+import type { AgentEvent, HookAction } from "../shared/schema.js";
+import { openStore, type Store } from "./store.js";
+import { normalizeClaudeCode } from "./normalize/claudeCode.js";
+import { formatClaudeCode } from "./format/claudeCode.js";
 
 const VERSION = "0.0.1";
+export const MAX_BODY_BYTES = 1024 * 1024;
+
+const NOOP: EventResponse = { exitCode: 0 };
+
+export interface StartServerOptions {
+  port?: number;
+  /** Injected store (tests). The server closes it when the server closes. */
+  store?: Store;
+  /** Path for the store when none is injected. Omit for the default path. */
+  dbPath?: string;
+}
+
+class BodyTooLargeError extends Error {}
 
 function send(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json" });
@@ -19,16 +33,50 @@ function send(res: ServerResponse, status: number, body: unknown): void {
 
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY_BYTES) throw new BodyTooLargeError();
+    chunks.push(chunk as Buffer);
+  }
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** TODO(Track B): normalize → engine → format. For now: allow everything. */
-export async function handleEvent(_req: EventRequest): Promise<EventResponse> {
-  return { exitCode: 0 };
+/** SEAM: the engine plugs in here. Watch-only until then. */
+export function decide(_event: AgentEvent): HookAction {
+  return { action: "allow" };
 }
 
-export function startServer(port = Number(process.env.PERSONIFY_PORT ?? DEFAULT_PORT)) {
+/** Never throws; any failure yields an allow no-op. */
+export function handleEvent(req: EventRequest, store?: Store): EventResponse {
+  try {
+    if (!req || req.agent !== "claude_code" || typeof req.nativeEvent !== "string") return NOOP;
+    const event = normalizeClaudeCode(req.nativeEvent, req.payload);
+    if (!event) return NOOP;
+    try {
+      store?.insertEvent(event);
+    } catch {
+      // storage failure must not affect the response
+    }
+    const p = req.payload as Record<string, unknown> | null;
+    const stopHookActive = p?.stop_hook_active === true;
+    return formatClaudeCode(req.nativeEvent, decide(event), { stopHookActive });
+  } catch {
+    return NOOP;
+  }
+}
+
+export function startServer(opts: StartServerOptions = {}): Server {
+  const port = opts.port ?? Number(process.env.PERSONIFY_PORT ?? DEFAULT_PORT);
+  let store: Store | undefined = opts.store;
+  if (!store) {
+    try {
+      store = openStore(opts.dbPath);
+    } catch {
+      store = undefined; // run without persistence rather than fail
+    }
+  }
+
   const server = createServer(async (req, res) => {
     try {
       if (req.method === "GET" && req.url === "/health") {
@@ -36,13 +84,36 @@ export function startServer(port = Number(process.env.PERSONIFY_PORT ?? DEFAULT_
         return send(res, 200, body);
       }
       if (req.method === "POST" && req.url === "/event") {
-        const parsed = JSON.parse(await readBody(req)) as EventRequest;
-        return send(res, 200, await handleEvent(parsed));
+        let parsed: EventRequest;
+        try {
+          parsed = JSON.parse(await readBody(req)) as EventRequest;
+        } catch (e) {
+          if (e instanceof BodyTooLargeError) {
+            res.writeHead(413, { "content-type": "application/json", connection: "close" });
+            res.end(JSON.stringify({ error: "too large" }));
+            return;
+          }
+          return send(res, 400, { error: "bad request" });
+        }
+        return send(res, 200, handleEvent(parsed, store));
       }
       send(res, 404, { error: "not found" });
     } catch {
-      // Never surface errors to the agent; the shim fails open on non-200 anyway.
-      send(res, 500, { error: "internal" });
+      try {
+        send(res, 500, { error: "internal" });
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+  server.on("clientError", (_err, socket) => {
+    socket.destroy();
+  });
+  server.on("close", () => {
+    try {
+      store?.close();
+    } catch {
+      /* ignore */
     }
   });
   // Bind to loopback only. Never expose this on the network.
