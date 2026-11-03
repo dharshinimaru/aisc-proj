@@ -8,7 +8,7 @@
  * Mapping rules (privacy-first, data minimizing):
  *  - Track A turns are record-level (text + toolUses + toolResults together); ours are flat.
  *  - A user record with toolResults → ONE `tool_result` turn with empty text. Result content
- *    and permission details are never carried over; slice drops these turns anyway.
+ *    and permission details are never carried over (only a `permissionReject` flag); slice drops these turns anyway.
  *  - A user record that is not human (isHuman false, no tool results: system reminders,
  *    slash-command echoes, hook output) is dropped, never treated as user intent.
  *  - An assistant record → ONE `assistant` turn. If it has tool uses, `toolUse` is the
@@ -17,6 +17,7 @@
  *  - Records with no usable content are dropped.
  *  - `index` is the position in the output; call once per session (see `adaptSessions`).
  */
+import { tildify } from "./paths.js";
 import type { TranscriptTurn } from "./types.js";
 
 export interface TrackAToolUse {
@@ -86,7 +87,13 @@ export function adaptTurns(turns: readonly TrackATurn[]): TranscriptTurn[] {
   for (const t of Array.isArray(turns) ? turns : []) {
     if (!t || typeof t !== "object") continue;
     const timestamp = s(t.timestamp) ? t.timestamp : undefined;
-    const base = timestamp ? { timestamp } : {};
+    const cwd = s(t.cwd).trim() ? tildify(t.cwd) : "";
+    const repo = s(t.repo).trim() ? t.repo : "";
+    const base = {
+      ...(timestamp ? { timestamp } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(repo ? { repo } : {}),
+    };
     const toolUses = (Array.isArray(t.toolUses) ? t.toolUses : []).filter(
       (u: TrackAToolUse) => !!u && typeof u === "object" && typeof u.name === "string",
     );
@@ -95,7 +102,8 @@ export function adaptTurns(turns: readonly TrackATurn[]): TranscriptTurn[] {
 
     if (t.role === "user") {
       if (toolResults.length > 0) {
-        out.push({ index: out.length, role: "tool_result", text: "", ...base });
+        const rejected = toolResults.some((r: TrackAToolResult) => !!r && typeof r === "object" && r.permission?.decision === "reject");
+        out.push({ index: out.length, role: "tool_result", text: "", ...(rejected ? { permissionReject: true } : {}), ...base });
       } else if (t.isHuman && rawText.trim().length > 0) {
         out.push({ index: out.length, role: "user", text: rawText, ...base });
       }

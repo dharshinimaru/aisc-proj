@@ -357,3 +357,65 @@ describe("malformed input (N3)", () => {
     expect(() => looksLikeCorrection(5 as unknown as string)).not.toThrow();
   });
 });
+
+describe("sliceTurns: permission rejects as corrections", () => {
+  const rejectTurn = (index: number): TranscriptTurn => ({ index, role: "tool_result", text: "", permissionReject: true });
+  const bashRun = (index: number): TranscriptTurn => ({
+    index,
+    role: "assistant",
+    text: "",
+    toolUse: { name: "Bash", input: { description: "run the migration" } },
+  });
+
+  it("emits the action before a rejected tool result", () => {
+    const out = sliceTurns([user(0, "migrate"), bashRun(1), rejectTurn(2)]);
+    expect(out.map((o) => o.kind)).toEqual(["user_message", "agent_action_before_correction"]);
+    expect(out[1]!.text).toBe("Bash: run the migration");
+  });
+
+  it("does not emit on accept", () => {
+    const out = sliceTurns([user(0, "migrate"), bashRun(1), toolResult(2, "")]);
+    expect(out.map((o) => o.kind)).toEqual(["user_message"]);
+  });
+
+  it("handles a reject with no preceding assistant turn", () => {
+    expect(sliceTurns([rejectTurn(0)])).toEqual([]);
+    expect(sliceTurns([user(0, "hi"), rejectTurn(1)]).map((o) => o.kind)).toEqual(["user_message"]);
+  });
+
+  it("never leaks reject content or source", () => {
+    const t = { ...rejectTurn(2), text: "SENTINEL-REJECT-BODY", source: "SENTINEL-SRC" } as TranscriptTurn;
+    expect(JSON.stringify(sliceTurns([bashRun(1), t]))).not.toMatch(/SENTINEL/);
+  });
+
+  it("keeps a rejected question as a single agent_question", () => {
+    const out = sliceTurns([asst(0, "Which db?", { isQuestion: true, toolUse: { name: "AskUserQuestion" } }), rejectTurn(1)]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.kind).toBe("agent_question");
+  });
+
+  it("emits the action once when a reject is followed by a user correction", () => {
+    const out = sliceTurns([bashRun(0), rejectTurn(1), user(2, "No, don't run that")]);
+    expect(out.filter((o) => o.kind === "agent_action_before_correction")).toHaveLength(1);
+  });
+});
+
+describe("sliceTurns: home-dir scrub and metadata", () => {
+  const edit = (p: string): TranscriptTurn => ({ index: 0, role: "assistant", text: "", toolUse: { name: "Edit", input: { file_path: p } } });
+  const actionText = (p: string) => sliceTurns([edit(p), user(1, "no, wrong file")])[0]!.text;
+
+  it("scrubs macOS, Linux and Windows home prefixes", () => {
+    expect(actionText("/Users/alice/proj/a.ts")).toBe("Edit ~/proj/a.ts");
+    expect(actionText("/home/bob/x")).toBe("Edit ~/x");
+    expect(actionText("C:\\Users\\carol\\proj\\a.ts")).toBe("Edit ~\\proj\\a.ts");
+  });
+
+  it("leaves paths outside home unchanged", () => {
+    expect(actionText("/opt/app/a.ts")).toBe("Edit /opt/app/a.ts");
+  });
+
+  it("ignores cwd and repo", () => {
+    const t = { ...edit("/opt/a.ts"), cwd: "~/secretproj", repo: "secretrepo" };
+    expect(JSON.stringify(sliceTurns([t, user(1, "no, wrong")]))).not.toMatch(/secretproj|secretrepo/);
+  });
+});

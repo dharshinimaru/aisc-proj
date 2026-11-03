@@ -12,6 +12,7 @@
  * redacted, and is truncated. Pure function: no I/O, input is not mutated.
  */
 
+import { tildify } from "./paths.js";
 import { redactText } from "./redact.js";
 import { summarizeCode, summarizeText } from "./summarize.js";
 import type { SlicedTurn, TranscriptTurn } from "./types.js";
@@ -96,7 +97,7 @@ function isQuestionTurn(t: TranscriptTurn): boolean {
   return last !== undefined && /\?[\s"'`)*_\]]*$/.test(last);
 }
 
-const PATH_KEYS = ["file_path", "path", "notebook_path", "url"] as const;
+const PATH_KEYS = ["file_path", "path", "notebook_path"] as const;
 
 /** One-line description of an assistant action. Never includes raw commands, text, or tool payloads. */
 function describeAction(t: TranscriptTurn): string {
@@ -110,7 +111,7 @@ function describeAction(t: TranscriptTurn): string {
       return target ? `Bash: ${target}` : "Bash";
     }
     for (const key of PATH_KEYS) {
-      const v = str(input[key]).trim();
+      const v = tildify(str(input[key]).trim());
       if (v) return `${name} ${scrub(v).split("\n")[0]!.trim().slice(0, TARGET_CHARS)}`;
     }
     return name;
@@ -142,10 +143,14 @@ export function sliceTurns(turns: TranscriptTurn[]): SlicedTurn[] {
     }
   }
 
-  // (c) the assistant action immediately before a user correction.
+  // (c) the assistant action immediately before a user correction (textual, or a permission reject).
   for (let i = 0; i < ordered.length; i++) {
     const t = ordered[i]!;
-    if (t.role !== "user" || !looksLikeCorrection(str(t.text))) continue;
+    const isCorrection =
+      t.role === "user"
+        ? looksLikeCorrection(str(t.text))
+        : t.role === "tool_result" && t.permissionReject === true;
+    if (!isCorrection) continue;
     let j = i - 1;
     while (j >= 0 && ordered[j]!.role === "tool_result") j--;
     const prev = ordered[j];

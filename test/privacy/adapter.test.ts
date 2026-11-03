@@ -50,7 +50,7 @@ describe("adaptTurns: user records", () => {
   it("maps a human user record to role user with text and timestamp", () => {
     const out = adaptTurns([human("add a cache layer")]);
     expect(out).toEqual([
-      { index: 0, role: "user", text: "add a cache layer", timestamp: "2026-01-01T00:00:00.000Z" },
+      { index: 0, role: "user", text: "add a cache layer", cwd: "/repo", repo: "repo", timestamp: "2026-01-01T00:00:00.000Z" },
     ]);
   });
 
@@ -347,5 +347,53 @@ describe("adaptTurns: tool input minimization (N4)", () => {
     ]);
     expect(out[0]!.toolUse!.input).toEqual({ questions: [{ question: "Which db?" }] });
     expect(JSON.stringify(out)).not.toContain("SENTINEL");
+  });
+});
+
+describe("adaptTurns: permission reject flag and cwd/repo", () => {
+  const withPerm = (decision: "accept" | "reject"): TrackATurn =>
+    rec({
+      role: "user",
+      toolResults: [{ toolUseId: "t", isError: false, content: SENTINEL, permission: { decision, source: PERM_SENTINEL } }],
+    });
+
+  it("sets permissionReject only on rejects, never carrying source/content", () => {
+    const [rej] = adaptTurns([withPerm("reject")]);
+    const [acc] = adaptTurns([withPerm("accept")]);
+    expect(rej!.permissionReject).toBe(true);
+    expect(acc).not.toHaveProperty("permissionReject");
+    expect(JSON.stringify([rej, acc])).not.toMatch(new RegExp(`${SENTINEL}|${PERM_SENTINEL}`));
+  });
+
+  it("carries cwd (tildified) and repo on every emitted turn", () => {
+    const out = adaptTurns([
+      human("hi", { cwd: "/Users/alice/proj", repo: "proj" }),
+      assistant("ok", [], { cwd: "/Users/alice/proj", repo: "proj" }),
+      withPerm("accept"),
+    ]);
+    expect(out[0]).toMatchObject({ cwd: "~/proj", repo: "proj" });
+    expect(out[1]).toMatchObject({ cwd: "~/proj", repo: "proj" });
+    expect(out[2]).toMatchObject({ cwd: "/repo", repo: "repo" });
+  });
+
+  it("omits cwd/repo when empty", () => {
+    const [t] = adaptTurns([human("hi", { cwd: "", repo: "" })]);
+    expect(t).not.toHaveProperty("cwd");
+    expect(t).not.toHaveProperty("repo");
+  });
+
+  it("preserves per-turn cwd/repo in adaptSessions", () => {
+    const m = adaptSessions([
+      human("a", { sessionId: "x", cwd: "/w/one", repo: "one" }),
+      human("b", { sessionId: "y", cwd: "/w/two", repo: "two" }),
+    ]);
+    expect(m.get("x")![0]).toMatchObject({ cwd: "/w/one", repo: "one" });
+    expect(m.get("y")![0]).toMatchObject({ cwd: "/w/two", repo: "two" });
+  });
+
+  it("sliceTurns output is unaffected by cwd/repo", () => {
+    const turns = adaptTurns([human("use pnpm", { cwd: "/w/zzcwd", repo: "zzrepo" })]);
+    const sliced = sliceTurns(turns);
+    expect(sliced).toEqual([{ index: 0, kind: "user_message", text: "use pnpm" }]);
   });
 });

@@ -17,6 +17,12 @@ export interface TranscriptTurn {
   toolUse?: { name: string; input?: Record<string, unknown> };
   /** assistant turn is a question to the user (text ending in a question, or AskUserQuestion) */
   isQuestion?: boolean;
+  /** tool_result turn whose result was a user-visible permission rejection (flag only; no source/content) */
+  permissionReject?: boolean;
+  /** working directory, home-scrubbed with tildify; pass-through metadata, never sliced */
+  cwd?: string;
+  /** repo identifier as given; pass-through metadata, never sliced */
+  repo?: string;
 }
 
 /** A turn after slicing + redaction: safe to hand to extraction. */
