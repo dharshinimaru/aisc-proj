@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
+import { redactCommand, scrubDescription } from "./redactCommand.js";
 import type { AgentEvent, EventKind } from "../../shared/schema.js";
 
 /**
@@ -44,7 +45,6 @@ const ALLOWED_SCALARS = new Set([
 const CONTENT_KEYS = ["content", "old_string", "new_string", "new_source"];
 const CONTENT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "TabWrite"]);
 
-const MAX_COMMAND = 200;
 const MAX_SCALAR = 500;
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -60,16 +60,19 @@ function firstWorkspaceRoot(payload: Record<string, unknown>): string | undefine
 }
 
 function truncateCommand(command: string): { command: string; command_truncated: boolean } {
-  return {
-    command: command.slice(0, MAX_COMMAND),
-    command_truncated: command.length > MAX_COMMAND,
-  };
+  const r = redactCommand(command);
+  return { command: r.command, command_truncated: r.truncated };
 }
 
-function copyAllowedScalars(input: Record<string, unknown>): Record<string, unknown> {
+function copyAllowedScalars(toolName: string, input: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(input)) {
     if (!ALLOWED_SCALARS.has(k)) continue;
+    if (k === "description") {
+      const d = scrubDescription(toolName, v);
+      if (d !== undefined) out[k] = d;
+      continue;
+    }
     if (typeof v === "string") out[k] = v.slice(0, MAX_SCALAR);
     else if (typeof v === "number" || typeof v === "boolean") out[k] = v;
   }
@@ -91,7 +94,7 @@ export function sanitizeToolInput(toolName: string, input: unknown): Record<stri
   const out: Record<string, unknown> = {};
   if (!isObj(input)) return out;
 
-  Object.assign(out, copyAllowedScalars(input));
+  Object.assign(out, copyAllowedScalars(toolName, input));
 
   if ((toolName === "Shell" || toolName === "Bash") && typeof input.command === "string") {
     Object.assign(out, truncateCommand(input.command));

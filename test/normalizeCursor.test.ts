@@ -252,7 +252,7 @@ describe("normalize: never throws", () => {
     payload.tool_input = toolInput;
     expect(() => normalize("preToolUse", payload, now)).not.toThrow();
     const ev = normalize("preToolUse", payload, now);
-    expect(ev!.tool?.input.command).toBe("echo hi");
+    expect(ev!.tool?.input.command).toBe("echo");
     expect(() => JSON.stringify(ev)).not.toThrow();
   });
 
@@ -405,15 +405,15 @@ describe("PRIVACY: file contents, edits, output, agent text", () => {
 });
 
 describe("PRIVACY: Shell command", () => {
-  it("truncates command to 200 chars and sets command_truncated true", () => {
-    const long = "a".repeat(250);
+  it("redacts then truncates command to 200 chars and sets command_truncated true", () => {
+    const long = "cat " + Array.from({ length: 8 }, () => "d/" + "m".repeat(25)).join(" ");
     const out = sanitizeToolInput("Shell", { command: long });
-    expect(out.command).toBe("a".repeat(200));
+    expect(out.command).toHaveLength(200);
     expect(out.command_truncated).toBe(true);
   });
 
   it("sets command_truncated false for a command at or under 200 chars", () => {
-    const exact = "b".repeat(200);
+    const exact = "cat d/" + "m".repeat(25);
     const short = "ls -la";
     expect(sanitizeToolInput("Shell", { command: exact })).toEqual({
       command: exact,
@@ -426,7 +426,7 @@ describe("PRIVACY: Shell command", () => {
   });
 
   it("applies truncation on beforeShellExecution", () => {
-    const long = "echo " + "x".repeat(500);
+    const long = "cat " + Array.from({ length: 8 }, () => "d/" + "m".repeat(25)).join(" ");
     const ev = normalize("beforeShellExecution", base({ command: long }), now)!;
     expect(ev.tool?.input.command).toHaveLength(200);
     expect(ev.tool?.input.command_truncated).toBe(true);
@@ -458,7 +458,7 @@ describe("PRIVACY: allowlist and string caps", () => {
   it("caps allowlisted string values at 500 chars", () => {
     const out = sanitizeToolInput("Read", { file_path: "p".repeat(900), description: "d".repeat(600) });
     expect(out.file_path).toBe("p".repeat(500));
-    expect(out.description).toBe("d".repeat(500));
+    expect(out.description).toBeUndefined(); // descriptions over 100 chars are dropped
   });
 
   it("returns an empty object for non-object tool_input", () => {

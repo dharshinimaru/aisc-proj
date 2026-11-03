@@ -195,7 +195,7 @@ describe("normalizeClaudeCode: never throws", () => {
     payload.tool_input = toolInput;
     expect(() => normalizeClaudeCode("PreToolUse", payload, now)).not.toThrow();
     const ev = normalizeClaudeCode("PreToolUse", payload, now);
-    expect(ev!.tool?.input.command).toBe("echo hi");
+    expect(ev!.tool?.input.command).toBe("echo");
     expect(() => JSON.stringify(ev)).not.toThrow();
   });
 
@@ -323,22 +323,22 @@ describe("PRIVACY: tool responses and content", () => {
 });
 
 describe("PRIVACY: Bash command", () => {
-  it("truncates command to 200 chars and sets command_truncated true", () => {
-    const long = "a".repeat(250);
+  it("redacts then truncates command to 200 chars and sets command_truncated true", () => {
+    const long = "cat " + Array.from({ length: 8 }, () => "d/" + "m".repeat(25)).join(" ");
     const out = sanitizeToolInput("Bash", { command: long });
-    expect(out.command).toBe("a".repeat(200));
+    expect(out.command).toHaveLength(200);
     expect(out.command_truncated).toBe(true);
   });
 
   it("sets command_truncated false for a command at or under 200 chars", () => {
-    const exact = "b".repeat(200);
+    const exact = "cat d/" + "m".repeat(25);
     const short = "ls -la";
     expect(sanitizeToolInput("Bash", { command: exact })).toEqual({ command: exact, command_truncated: false });
     expect(sanitizeToolInput("Bash", { command: short })).toEqual({ command: short, command_truncated: false });
   });
 
   it("applies truncation through the normalized event", () => {
-    const long = "echo " + "x".repeat(500);
+    const long = "cat " + Array.from({ length: 8 }, () => "d/" + "m".repeat(25)).join(" ");
     const ev = normalizeClaudeCode("PreToolUse", base({ tool_name: "Bash", tool_input: { command: long } }), now)!;
     expect(ev.tool?.input.command).toHaveLength(200);
     expect(ev.tool?.input.command_truncated).toBe(true);
@@ -429,12 +429,12 @@ describe("PRIVACY: AskUserQuestion", () => {
     expect(out.questions).toEqual([{ question: "real" }]);
   });
 
-  it("caps question text at 500 chars and header at 100", () => {
+  it("caps question text at 200 chars and header at 100", () => {
     const out = sanitizeToolInput("AskUserQuestion", {
       questions: [{ question: "q".repeat(900), header: "h".repeat(300) }],
     });
     const q = out.questions as Array<Record<string, unknown>>;
-    expect(q[0]!.question).toBe("q".repeat(500));
+    expect(q[0]!.question).toBe("q".repeat(200));
     expect(q[0]!.header).toBe("h".repeat(100));
   });
 
@@ -484,7 +484,7 @@ describe("PRIVACY: allowlist and string caps", () => {
   it("caps allowlisted string values at 500 chars", () => {
     const out = sanitizeToolInput("Read", { file_path: "p".repeat(900), description: "d".repeat(600) });
     expect(out.file_path).toBe("p".repeat(500));
-    expect(out.description).toBe("d".repeat(500));
+    expect(out.description).toBeUndefined(); // descriptions over 100 chars are dropped
   });
 
   it("returns an empty object for non-object tool_input", () => {
@@ -499,6 +499,6 @@ describe("PRIVACY: allowlist and string caps", () => {
       base({ tool_name: "Grep", tool_input: { pattern: "z".repeat(1000) } }),
       now,
     )!;
-    expect(ev.tool?.input.pattern).toBe("z".repeat(500));
+    expect(ev.tool?.input.pattern).toBe("z".repeat(200));
   });
 });

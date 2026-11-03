@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
+import { redactCommand, scrubDescription } from "./redactCommand.js";
 import type { AgentEvent, EventKind, SessionStartSource } from "../../shared/schema.js";
 
 const KINDS: Record<string, EventKind> = {
@@ -33,8 +34,7 @@ const ALLOWED_SCALARS = new Set([
 const CONTENT_KEYS = ["content", "old_string", "new_string", "new_source"];
 const CONTENT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
-const MAX_COMMAND = 200;
-const MAX_QUESTION_TEXT = 500;
+const MAX_QUESTION_TEXT = 200;
 const MAX_OPTIONS = 20;
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -79,13 +79,19 @@ export function sanitizeToolInput(toolName: string, input: unknown): Record<stri
 
   for (const [k, v] of Object.entries(input)) {
     if (!ALLOWED_SCALARS.has(k)) continue;
-    if (typeof v === "string") out[k] = v.slice(0, 500);
+    if (k === "description") {
+      const d = scrubDescription(toolName, v);
+      if (d !== undefined) out[k] = d;
+      continue;
+    }
+    if (typeof v === "string") out[k] = v.slice(0, k === "pattern" ? 200 : 500);
     else if (typeof v === "number" || typeof v === "boolean") out[k] = v;
   }
 
   if (toolName === "Bash" && typeof input.command === "string") {
-    out.command = input.command.slice(0, MAX_COMMAND);
-    out.command_truncated = input.command.length > MAX_COMMAND;
+    const r = redactCommand(input.command);
+    out.command = r.command;
+    out.command_truncated = r.truncated;
   }
 
   if (toolName === "AskUserQuestion") {
