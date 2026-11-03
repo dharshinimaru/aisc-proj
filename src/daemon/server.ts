@@ -10,6 +10,9 @@ import type { AgentEvent, HookAction } from "../shared/schema.js";
 import { openStore, type Store } from "./store.js";
 import { normalizeClaudeCode } from "./normalize/claudeCode.js";
 import { formatClaudeCode } from "./format/claudeCode.js";
+import { normalize as normalizeCursor } from "./normalize/cursor.js";
+import { format as formatCursor } from "./format/cursor.js";
+import { buildReinjectContext } from "./contextKeeper.js";
 
 const VERSION = "0.0.1";
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -47,9 +50,61 @@ export function decide(_event: AgentEvent): HookAction {
   return { action: "allow" };
 }
 
+/**
+ * Cursor has no compact -> SessionStart path. preCompact sets a persisted flag;
+ * the next postToolUse consumes it (exactly once) and injects re-anchoring context.
+ */
+function handleCursor(req: EventRequest, store?: Store): EventResponse {
+  const event = normalizeCursor(req.nativeEvent, req.payload);
+  if (!event) return NOOP;
+  try {
+    store?.insertEvent(event);
+  } catch {
+    // storage failure must not affect the response
+  }
+  try {
+    if (store && event.kind === "pre_compact") store.setCompacted(event.sessionId, true);
+  } catch {
+    // flag failure must not affect the response
+  }
+
+  // Only postToolUse can carry additional_context; after* hooks cannot, so don't burn the flag.
+  let consumed = false;
+  try {
+    if (store && event.kind === "post_tool" && req.nativeEvent === "postToolUse") {
+      consumed = store.consumeCompacted(event.sessionId);
+    }
+  } catch {
+    consumed = false;
+  }
+  if (!consumed) return formatCursor(req.nativeEvent, decide(event));
+
+  let out: EventResponse = NOOP;
+  try {
+    out = formatCursor(req.nativeEvent, {
+      action: "inject",
+      context: buildReinjectContext(event.sessionId, store!),
+    });
+  } catch {
+    out = NOOP;
+  }
+  if (!out.stdout) {
+    // Inject was not actually produced: restore the flag so it fires later.
+    try {
+      store!.setCompacted(event.sessionId, true);
+    } catch {
+      /* ignore */
+    }
+  }
+  return out;
+}
+
 /** Never throws; any failure yields an allow no-op. */
 export function handleEvent(req: EventRequest, store?: Store): EventResponse {
   try {
+    if (req && req.agent === "cursor" && typeof req.nativeEvent === "string") {
+      return handleCursor(req, store);
+    }
     if (!req || req.agent !== "claude_code" || typeof req.nativeEvent !== "string") return NOOP;
     const event = normalizeClaudeCode(req.nativeEvent, req.payload);
     if (!event) return NOOP;

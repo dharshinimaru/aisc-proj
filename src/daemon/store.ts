@@ -21,7 +21,7 @@ import type {
   UserSettings,
 } from "../shared/schema.js";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export function defaultDbPath(): string {
   return join(homedir(), ".personify", "personify.db");
@@ -59,6 +59,11 @@ export interface Store {
 
   saveSettings(s: UserSettings): void;
   getSettings(userId?: string): UserSettings | undefined;
+
+  /** Mark/unmark a session as just-compacted. Stores only session id + flag + timestamp. */
+  setCompacted(sessionId: string, value: boolean): void;
+  /** Atomically returns true and clears the flag only if it was set; else false. */
+  consumeCompacted(sessionId: string): boolean;
 
   close(): void;
 }
@@ -139,6 +144,14 @@ const MIGRATIONS: string[] = [
   CREATE TABLE user_settings (
     user_id TEXT PRIMARY KEY,
     data TEXT NOT NULL
+  );
+  `,
+  // v2: per-session compaction flag (session id + boolean + timestamp only)
+  `
+  CREATE TABLE session_flags (
+    session_id TEXT PRIMARY KEY,
+    compacted INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
   );
   `,
 ];
@@ -252,9 +265,34 @@ export function openStore(dbPath?: string): Store {
     ),
     getSettings: db.prepare(`SELECT data FROM user_settings WHERE user_id = ?`),
     firstSettings: db.prepare(`SELECT data FROM user_settings ORDER BY rowid ASC LIMIT 1`),
+
+    setCompacted: db.prepare(
+      `INSERT INTO session_flags (session_id, compacted, updated_at)
+       VALUES (@session_id, @compacted, @updated_at)
+       ON CONFLICT(session_id) DO UPDATE SET compacted=excluded.compacted, updated_at=excluded.updated_at`,
+    ),
+    getCompacted: db.prepare(`SELECT compacted FROM session_flags WHERE session_id = ?`),
+    clearCompacted: db.prepare(
+      `UPDATE session_flags SET compacted = 0, updated_at = ? WHERE session_id = ? AND compacted = 1`,
+    ),
   };
 
+  const consumeTx = db.transaction((sessionId: string): boolean => {
+    const row = q.getCompacted.get(sessionId) as { compacted: number } | undefined;
+    if (!row || row.compacted !== 1) return false;
+    return q.clearCompacted.run(new Date().toISOString(), sessionId).changes > 0;
+  });
+
   return {
+    setCompacted(sessionId, value) {
+      q.setCompacted.run({
+        session_id: sessionId,
+        compacted: value ? 1 : 0,
+        updated_at: new Date().toISOString(),
+      });
+    },
+    consumeCompacted: (sessionId) => consumeTx.immediate(sessionId),
+
     insertEvent(e) {
       q.insertEvent.run({
         id: e.id,
