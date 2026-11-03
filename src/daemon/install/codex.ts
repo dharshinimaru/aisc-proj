@@ -1,0 +1,271 @@
+import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/**
+ * Codex hook events personify observes (watch-only).
+ * Commands are always `personify-hook codex <eventName>`.
+ * Event list from https://developers.openai.com/codex/hooks
+ */
+export const CODEX_HOOK_EVENTS = [
+  "SessionStart",
+  "SessionEnd",
+  "UserPromptSubmit",
+  "PreToolUse",
+  "PostToolUse",
+  "PermissionRequest",
+  "PreCompact",
+  "PostCompact",
+  "Stop",
+  "SubagentStart",
+  "SubagentStop",
+  "Interrupt",
+  "PreModelRequest",
+  "PostModelRequest",
+] as const;
+
+export type CodexHookEvent = (typeof CODEX_HOOK_EVENTS)[number];
+
+const PERSONIFY_RE = /\bpersonify-hook\s+codex\b/;
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+export function personifyCommand(event: string): string {
+  return `personify-hook codex ${event}`;
+}
+
+export function backupPath(filePath: string): string {
+  return `${filePath}.personify.bak`;
+}
+
+function isPersonifyHandler(entry: unknown): boolean {
+  return isObj(entry) && typeof entry.command === "string" && PERSONIFY_RE.test(entry.command);
+}
+
+function groupHasPersonify(group: unknown): boolean {
+  if (!isObj(group)) return false;
+  if (isPersonifyHandler(group)) return true;
+  return Array.isArray(group.hooks) && group.hooks.some(isPersonifyHandler);
+}
+
+function asGroupList(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value.slice();
+  if (isObj(value)) return [value];
+  return [];
+}
+
+function backupIfOriginal(path: string): void {
+  if (!existsSync(path)) return;
+  const bak = backupPath(path);
+  if (!existsSync(bak)) copyFileSync(path, bak);
+}
+
+function tableName(line: string): string | null {
+  const code = (line.split("#")[0] ?? "").trim();
+  const m = code.match(/^\[([^\]]+)\]$/);
+  return m?.[1] ?? null;
+}
+
+function findFeaturesSection(lines: string[]): { header: number; end: number } | null {
+  for (let i = 0; i < lines.length; i++) {
+    if (tableName(lines[i] ?? "") !== "features") continue;
+    let end = lines.length;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (tableName(lines[j] ?? "") !== null) {
+        end = j;
+        break;
+      }
+    }
+    return { header: i, end };
+  }
+  return null;
+}
+
+const CODEX_HOOKS_LINE = /^\s*codex_hooks\s*=/;
+
+function parseCodexHooksLine(line: string): boolean | null {
+  const m = line.match(/^\s*codex_hooks\s*=\s*(true|false)\b/i);
+  if (!m) return null;
+  return m[1]!.toLowerCase() === "true";
+}
+
+/** Original `[features].codex_hooks` value, if any. */
+export function readCodexHooksFlag(toml: string): boolean | "absent" {
+  const lines = toml.split(/\r?\n/);
+  const section = findFeaturesSection(lines);
+  if (!section) return "absent";
+  for (let i = section.header + 1; i < section.end; i++) {
+    const line = lines[i] ?? "";
+    if (!CODEX_HOOKS_LINE.test(line)) continue;
+    const v = parseCodexHooksLine(line);
+    return v === null ? "absent" : v;
+  }
+  return "absent";
+}
+
+/**
+ * Set `[features] codex_hooks = <value>` without rewriting the rest of the file.
+ * Docs now prefer `[features] hooks`; the task asks for the `codex_hooks` alias.
+ */
+export function setCodexHooksFlag(toml: string, value: boolean): string {
+  const line = `codex_hooks = ${value}`;
+  const raw = toml.replace(/\r\n/g, "\n");
+  const hadTrailingNl = raw.endsWith("\n") || raw.length === 0;
+  const lines = raw.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+
+  const section = findFeaturesSection(lines);
+  if (!section) {
+    const body = lines.length > 0 ? `${lines.join("\n")}\n\n[features]\n${line}\n` : `[features]\n${line}\n`;
+    return body;
+  }
+
+  let replaced = false;
+  for (let i = section.header + 1; i < section.end; i++) {
+    if (CODEX_HOOKS_LINE.test(lines[i] ?? "")) {
+      lines[i] = line;
+      replaced = true;
+      break;
+    }
+  }
+  if (!replaced) {
+    let insertAt = section.end;
+    while (insertAt > section.header + 1 && (lines[insertAt - 1] ?? "").trim() === "") insertAt--;
+    lines.splice(insertAt, 0, line);
+  }
+
+  const out = lines.join("\n");
+  return hadTrailingNl || !raw ? `${out}\n` : out;
+}
+
+export function removeCodexHooksFlag(toml: string): string {
+  const raw = toml.replace(/\r\n/g, "\n");
+  const hadTrailingNl = raw.endsWith("\n");
+  const lines = raw.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+
+  const section = findFeaturesSection(lines);
+  if (!section) return toml;
+
+  const next = lines.filter((_, i) => {
+    if (i <= section.header || i >= section.end) return true;
+    return !CODEX_HOOKS_LINE.test(lines[i] ?? "");
+  });
+
+  // Drop an empty [features] table (header plus only blanks/comments).
+  const empty = findFeaturesSection(next);
+  if (empty) {
+    const hasAssignment = next.slice(empty.header + 1, empty.end).some((l) => {
+      const code = (l.split("#")[0] ?? "").trim();
+      return code.length > 0 && !code.startsWith("[") && code.includes("=");
+    });
+    if (!hasAssignment) {
+      next.splice(empty.header, empty.end - empty.header);
+      while (next.length > 0 && (next[next.length - 1] ?? "").trim() === "") next.pop();
+    }
+  }
+
+  const out = next.join("\n").trimEnd();
+  if (out.length === 0) return "";
+  return hadTrailingNl || raw.endsWith("\n") ? `${out}\n` : out;
+}
+
+function restoreCodexHooks(current: string, originalToml: string | null): string {
+  if (originalToml === null) return removeCodexHooksFlag(current);
+  const orig = readCodexHooksFlag(originalToml);
+  if (orig === "absent") return removeCodexHooksFlag(current);
+  return setCodexHooksFlag(current, orig);
+}
+
+function readHooksFile(hooksPath: string): Record<string, unknown> {
+  if (!existsSync(hooksPath)) return { hooks: {} };
+  const parsed: unknown = JSON.parse(readFileSync(hooksPath, "utf8"));
+  if (!isObj(parsed)) throw new Error(`invalid hooks.json: ${hooksPath}`);
+  return parsed;
+}
+
+function writeJson(path: string, doc: unknown): void {
+  writeFileSync(path, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
+}
+
+function mergePersonifyHooks(doc: Record<string, unknown>): Record<string, unknown> {
+  const hooks = isObj(doc.hooks) ? { ...doc.hooks } : {};
+  for (const event of CODEX_HOOK_EVENTS) {
+    const list = asGroupList(hooks[event]);
+    if (!list.some(groupHasPersonify)) {
+      list.push({
+        hooks: [{ type: "command", command: personifyCommand(event) }],
+      });
+    }
+    hooks[event] = list;
+  }
+  return { ...doc, hooks };
+}
+
+function stripPersonifyHooks(doc: Record<string, unknown>): Record<string, unknown> {
+  const hooks = isObj(doc.hooks) ? { ...doc.hooks } : {};
+  for (const key of Object.keys(hooks)) {
+    const list = hooks[key];
+    if (!Array.isArray(list)) continue;
+    const kept = list
+      .map((group) => {
+        if (!isObj(group)) return group;
+        if (isPersonifyHandler(group)) return null;
+        if (!Array.isArray(group.hooks)) return group;
+        const handlers = group.hooks.filter((h) => !isPersonifyHandler(h));
+        if (handlers.length === 0) return null;
+        return { ...group, hooks: handlers };
+      })
+      .filter((g) => g !== null);
+    if (kept.length > 0) hooks[key] = kept;
+    else delete hooks[key];
+  }
+  return { ...doc, hooks };
+}
+
+/**
+ * Enable Codex hooks in `configDir/config.toml` and merge personify entries
+ * into `configDir/hooks.json`. Backs up each original once to `*.personify.bak`.
+ *
+ * Callers must pass an explicit directory. Tests must use a temp dir — never
+ * the real ~/.codex.
+ */
+export function install(configDir: string): void {
+  if (!configDir) throw new Error("configDir is required");
+  mkdirSync(configDir, { recursive: true });
+
+  const configPath = join(configDir, "config.toml");
+  const hooksPath = join(configDir, "hooks.json");
+  const doc = readHooksFile(hooksPath);
+
+  backupIfOriginal(configPath);
+  backupIfOriginal(hooksPath);
+
+  const toml = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+  writeFileSync(configPath, setCodexHooksFlag(toml, true), "utf8");
+  writeJson(hooksPath, mergePersonifyHooks(doc));
+}
+
+/**
+ * Remove personify-hook codex entries and restore `[features].codex_hooks`
+ * to its pre-install value (or drop the key if we added it).
+ */
+export function uninstall(configDir: string): void {
+  if (!configDir) throw new Error("configDir is required");
+  const configPath = join(configDir, "config.toml");
+  const hooksPath = join(configDir, "hooks.json");
+
+  if (existsSync(hooksPath)) {
+    const doc = readHooksFile(hooksPath);
+    writeJson(hooksPath, stripPersonifyHooks(doc));
+  }
+
+  if (existsSync(configPath)) {
+    const current = readFileSync(configPath, "utf8");
+    const bak = backupPath(configPath);
+    const original = existsSync(bak) ? readFileSync(bak, "utf8") : null;
+    const next = restoreCodexHooks(current, original);
+    if (next.trim().length === 0 && original === null) unlinkSync(configPath);
+    else writeFileSync(configPath, next, "utf8");
+  }
+}
