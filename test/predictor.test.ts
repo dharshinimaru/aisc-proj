@@ -317,3 +317,17 @@ describe("choicesMatch", () => {
     expect(choicesMatch("no", "yes sure")).toBe(false);
   });
 });
+
+describe("SonnetPredictor rethrow option", () => {
+  const d = { type: "scope" as const, context: { stack: [], phase: "unknown" as const }, options: ["a", "b"] };
+  const failing = { complete: async () => { throw new Error("boom"); } };
+
+  it("returns the fallback by default when the LLM throws", async () => {
+    const r = await new SonnetPredictor(failing).predict(d, { rules: [], similar: [] });
+    expect(r.rawConfidence).toBe(0);
+  });
+
+  it("rethrows when rethrow is set", async () => {
+    await expect(new SonnetPredictor(failing, { rethrow: true }).predict(d, { rules: [], similar: [] })).rejects.toThrow("boom");
+  });
+});

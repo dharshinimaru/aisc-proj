@@ -50,7 +50,11 @@ function buildPrompt(d: PredictInput, evidence: Evidence): string {
 }
 
 export class SonnetPredictor implements Predictor {
-  constructor(private readonly llm: LlmClient) {}
+  /** `rethrow`: surface LLM/API failures instead of returning the fallback (the backtest counts them). */
+  constructor(
+    private readonly llm: LlmClient,
+    private readonly opts: { rethrow?: boolean } = {},
+  ) {}
 
   async predict(decision: PredictInput, evidence: Evidence): Promise<Omit<Prediction, "confidence">> {
     try {
@@ -80,7 +84,8 @@ export class SonnetPredictor implements Predictor {
         ruleIds,
         ...(rationale ? { rationale } : {}),
       };
-    } catch {
+    } catch (err) {
+      if (this.opts.rethrow) throw err;
       return fallback(decision);
     }
   }
