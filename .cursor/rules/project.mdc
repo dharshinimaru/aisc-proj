@@ -1,0 +1,13 @@
+---
+description: personify project rules
+alwaysApply: true
+---
+
+Read CLAUDE.md at the repo root first; it is the source of truth for architecture, contracts, and tracks.
+
+- Stack: TypeScript (strict, ESM), Node ≥20, SQLite (better-sqlite3), sqlite-vec, Ink, vitest.
+- All shared types live in `src/shared/`. Never modify `src/shared/` without asking.
+- Work only inside your track's folders.
+- The hook shim must fail open. The daemon binds to 127.0.0.1 only.
+- Never store raw code or prompt text. Never read .env, credentials, keys, auth files, shell history.
+- Write tests in `test/`. Run `npm run typecheck && npm test` before finishing.
