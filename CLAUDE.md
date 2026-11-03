@@ -56,7 +56,7 @@ Day 1: transcript parser → Decision records → rule extraction → predictor 
 ### Track B — Plumbing (`src/daemon/`, `src/hook/`)
 Day 1: daemon + SQLite store + Claude Code event normalizer + native output formatter. Day 2: Cursor (and Codex watch-only) normalizers/formatters, installers that merge into `~/.claude/settings.json` / `~/.cursor/hooks.json` with backups, context keeper wiring. Day 3: escalation (desktop notification + Slack webhook).
 
-### Track C — Product (`src/cli/`, `src/ingest/privacy.ts`)
+### Track C — Product (`src/cli/`, `src/ingest/privacy/`)
 Day 1: privacy pipeline (slice → redact → extract), `.intentignore`, audit log. Day 2: `personify init` full onboarding flow. Day 3: `inbox`, `status`, `forget`, `disconnect`, autonomy dial.
 
 ## Day 3 definition of done
