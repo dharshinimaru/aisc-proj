@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ForbiddenPathError, isForbiddenPath } from './forbidden.js';
-import { redactText } from './redact.js';
+import { redact, redactText } from './redact.js';
 
 export interface FileReadEntry {
   ts: string;
@@ -23,10 +23,12 @@ export interface ModelCallEntry {
   kind: 'model_call';
   model: string;
   purpose: string;
-  /** Redacted payload exactly as sent. */
-  payload: string;
+  /** Byte length of the redacted payload. The payload text itself is never stored. */
   bytes: number;
+  /** sha256 (hex) of the redacted payload. */
   sha256: string;
+  /** Redaction counts by type, from redact(). */
+  redactions: Record<string, number>;
 }
 
 export interface BlockedReadEntry {
@@ -63,9 +65,30 @@ export function createAuditLog(opts?: { path?: string; now?: () => Date }): Audi
   const append = (entry: AuditEntry): void => {
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      let existed = false;
+      try {
+        if (fs.lstatSync(file).isSymbolicLink()) {
+          throw new Error('audit log path is a symlink; refusing to write');
+        }
+        existed = true;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      }
       fs.appendFileSync(file, JSON.stringify(entry) + '\n', { flag: 'a', mode: 0o600 });
+      if (existed && process.platform !== 'win32' && (fs.statSync(file).mode & 0o077) !== 0) {
+        fs.chmodSync(file, 0o600);
+      }
     } catch (e) {
       fail(e);
+    }
+  };
+
+  const scrub = (v: string): string => {
+    try {
+      return redactText(v);
+    } catch (e) {
+      fail(e);
+      return '[REDACTION_FAILED]';
     }
   };
 
@@ -78,29 +101,31 @@ export function createAuditLog(opts?: { path?: string; now?: () => Date }): Audi
       const check = isForbiddenPath(p);
       if (check.forbidden) {
         // Path only; never any content.
-        append({ ts: now().toISOString(), kind: 'blocked_read', path: p, reason: check.reason });
+        append({ ts: now().toISOString(), kind: 'blocked_read', path: scrub(p), reason: check.reason });
         throw new ForbiddenPathError(p, check.reason ?? 'forbidden');
       }
-      append({ ts: now().toISOString(), kind: 'file_read', path: p, purpose });
+      append({ ts: now().toISOString(), kind: 'file_read', path: scrub(p), purpose: scrub(purpose) });
     },
 
     logModelCall({ model, purpose, payload }) {
-      let redacted: string;
+      let redacted = '';
+      let redactions: Record<string, number> = {};
       try {
-        redacted = redactText(payload);
+        const r = redact(payload);
+        redacted = r.text;
+        redactions = r.counts;
       } catch (e) {
-        // Never store an unredacted payload.
+        // Never store anything derived from an unredacted payload.
         fail(e);
-        redacted = '[REDACTION_FAILED]';
       }
       append({
         ts: now().toISOString(),
         kind: 'model_call',
-        model,
-        purpose,
-        payload: redacted,
+        model: scrub(model),
+        purpose: scrub(purpose),
         bytes: Buffer.byteLength(redacted, 'utf8'),
         sha256: createHash('sha256').update(redacted, 'utf8').digest('hex'),
+        redactions,
       });
     },
 

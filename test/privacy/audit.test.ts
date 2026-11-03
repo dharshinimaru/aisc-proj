@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as auditModule from "../../src/ingest/privacy/audit.js";
 import { createAuditLog } from "../../src/ingest/privacy/audit.js";
+import * as redactModule from "../../src/ingest/privacy/redact.js";
+import { redact, redactText } from "../../src/ingest/privacy/redact.js";
 import { ForbiddenPathError } from "../../src/ingest/privacy/forbidden.js";
 
 let tmp: string;
@@ -62,37 +64,100 @@ describe("logFileRead", () => {
 describe("logModelCall", () => {
   const awsKey = "AKIAIOSFODNN7EXAMPLE";
   const email = "jane.doe@example.com";
+  const prompt = "please refactor the billing module so invoices round half-even";
+  const code = "function secretAlgo(x) { return x * 31337 + 7; }";
+  const payload = `${prompt}\n${code}\ndeploy with key ${awsKey} and contact ${email} please`;
 
-  it("stores a redacted payload with byte count and sha256 of the redacted text", () => {
+  type MC = Extract<ReturnType<ReturnType<typeof createAuditLog>["read"]>[number], { kind: "model_call" }>;
+
+  it("stores only hash, counts and redaction counts, never payload text", () => {
     const log = createAuditLog({ path: file, now: () => new Date("2026-11-03T01:02:03.000Z") });
-    log.logModelCall({
-      model: "claude-haiku-5-5",
-      purpose: "extract",
-      payload: `deploy with key ${awsKey} and contact ${email} please`,
-    });
+    log.logModelCall({ model: "claude-haiku-5-5", purpose: "extract", payload });
 
     const raw = fs.readFileSync(file, "utf8");
-    expect(raw).not.toContain(awsKey);
-    expect(raw).not.toContain(email);
+    const json = JSON.stringify(log.read());
+    for (const secret of [prompt, code, "secretAlgo", awsKey, email]) {
+      expect(raw).not.toContain(secret);
+      expect(json).not.toContain(secret);
+    }
 
-    const entry = log.read()[0] as Extract<ReturnType<typeof log.read>[number], { kind: "model_call" }>;
-    expect(entry.kind).toBe("model_call");
+    const entry = log.read()[0] as MC;
+    expect(Object.keys(entry).sort()).toEqual(["bytes", "kind", "model", "purpose", "redactions", "sha256", "ts"]);
     expect(entry.ts).toBe("2026-11-03T01:02:03.000Z");
     expect(entry.model).toBe("claude-haiku-5-5");
     expect(entry.purpose).toBe("extract");
-    expect(entry.payload).not.toContain(awsKey);
-    expect(entry.payload).not.toContain(email);
-    expect(entry.bytes).toBe(Buffer.byteLength(entry.payload, "utf8"));
-    expect(entry.sha256).toBe(createHash("sha256").update(entry.payload, "utf8").digest("hex"));
+
+    const r = redact(payload);
+    expect(entry.bytes).toBe(Buffer.byteLength(r.text, "utf8"));
+    expect(entry.sha256).toBe(createHash("sha256").update(r.text, "utf8").digest("hex"));
+    expect(entry.redactions).toEqual(r.counts);
+    expect(Object.keys(entry.redactions).length).toBeGreaterThan(0);
   });
 
-  it("hashes the stored (redacted) payload, not the raw one", () => {
+  it("hashes the redacted payload, not the raw one, and is deterministic", () => {
     const log = createAuditLog({ path: file });
-    const raw = `contact ${email}`;
-    log.logModelCall({ model: "m", purpose: "p", payload: raw });
-    const entry = log.read()[0] as { payload: string; sha256: string };
-    expect(entry.sha256).not.toBe(createHash("sha256").update(raw, "utf8").digest("hex"));
-    expect(entry.sha256).toBe(createHash("sha256").update(entry.payload, "utf8").digest("hex"));
+    const rawText = `contact ${email}`;
+    log.logModelCall({ model: "m", purpose: "p", payload: rawText });
+    log.logModelCall({ model: "m", purpose: "p", payload: rawText });
+    const [a, b] = log.read() as MC[];
+    expect(a!.sha256).not.toBe(createHash("sha256").update(rawText, "utf8").digest("hex"));
+    expect(a!.sha256).toBe(createHash("sha256").update(redactText(rawText), "utf8").digest("hex"));
+    expect({ ...a!, ts: "" }).toEqual({ ...b!, ts: "" });
+  });
+
+  it("redacts secrets in model and purpose strings", () => {
+    const log = createAuditLog({ path: file });
+    log.logModelCall({ model: `m-${awsKey}`, purpose: `for ${email}`, payload: "x" });
+    const raw = fs.readFileSync(file, "utf8");
+    expect(raw).not.toContain(awsKey);
+    expect(raw).not.toContain(email);
+  });
+
+  it("on redact failure stores hash of empty string, no counts, sets lastError", () => {
+    const spy = vi.spyOn(redactModule, "redact").mockImplementation(() => {
+      throw new Error("boom");
+    });
+    try {
+      const log = createAuditLog({ path: file });
+      log.logModelCall({ model: "m", purpose: "p", payload });
+      expect(log.lastError).toBeInstanceOf(Error);
+      const entry = log.read()[0] as MC;
+      expect(entry.bytes).toBe(0);
+      expect(entry.sha256).toBe(createHash("sha256").update("", "utf8").digest("hex"));
+      expect(entry.redactions).toEqual({});
+      expect(fs.readFileSync(file, "utf8")).not.toContain(email);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("hardening", () => {
+  it.skipIf(process.platform === "win32")("refuses to write through a symlink", () => {
+    const target = path.join(tmp, "target.log");
+    fs.writeFileSync(target, "");
+    fs.symlinkSync(target, file);
+    const log = createAuditLog({ path: file });
+    log.logFileRead(path.join(tmp, "x.txt"), "p");
+    expect(log.lastError).toBeInstanceOf(Error);
+    expect(fs.readFileSync(target, "utf8")).toBe("");
+  });
+
+  it.skipIf(process.platform === "win32")("tightens a pre-existing loose file mode to 0o600", () => {
+    fs.writeFileSync(file, "", { mode: 0o644 });
+    fs.chmodSync(file, 0o644);
+    const log = createAuditLog({ path: file });
+    log.logFileRead(path.join(tmp, "x.txt"), "p");
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it("redacts secrets in file_read and blocked_read paths", () => {
+    const log = createAuditLog({ path: file });
+    log.logFileRead(path.join(tmp, "AKIAIOSFODNN7EXAMPLE.txt"), "p");
+    expect(() => log.logFileRead(path.join(os.homedir(), ".ssh", "AKIAIOSFODNN7EXAMPLE"), "p")).toThrow(
+      ForbiddenPathError,
+    );
+    expect(fs.readFileSync(file, "utf8")).not.toContain("AKIAIOSFODNN7EXAMPLE");
   });
 });
 
