@@ -144,13 +144,13 @@ describe("isForbiddenPath: invalid input", () => {
   it("rejects empty string", () => {
     const r = isForbiddenPath("", opts());
     expect(r.forbidden).toBe(true);
-    expect(r.reason).toBeTruthy();
+    expect(r.reason).toBe("invalid path");
   });
 
   it("rejects paths containing a NUL byte", () => {
     const r = isForbiddenPath(`${project}/a\0b.ts`, opts());
     expect(r.forbidden).toBe(true);
-    expect(r.reason).toBeTruthy();
+    expect(r.reason).toBe("invalid path");
   });
 
   it("uses a distinct reason for invalid paths", () => {
@@ -198,6 +198,55 @@ describe("isForbiddenPath: paths that must NOT be blocked", () => {
 
   it("allows ~/projects/app/src/ssh.ts (name merely contains ssh)", () => {
     expectAllowed(path.join(home, "projects", "app", "src", "ssh.ts"));
+  });
+});
+
+function expectReason(p: string, reason: string): void {
+  const r = isForbiddenPath(p, opts());
+  expect(r, p).toEqual({ forbidden: true, reason });
+}
+
+describe("isForbiddenPath: B2 additional secrets", () => {
+  const cases: Array<[string, () => string, string]> = [
+    ["credentials basename (includes)", () => path.join(home, ".claude", ".credentials.json"), 'file whose name contains "credentials"'],
+    [".git-credentials", () => path.join(home, ".git-credentials"), 'file whose name contains "credentials"'],
+    [".claude.json", () => path.join(home, ".claude.json"), "Claude Code state/auth file (~/.claude.json)"],
+    [".pypirc", () => path.join(home, ".pypirc"), "PyPI credentials (.pypirc)"],
+    [".vault-token", () => path.join(home, ".vault-token"), "HashiCorp Vault token (.vault-token)"],
+    [".terraformrc", () => path.join(home, ".terraformrc"), "Terraform CLI credentials config (.terraformrc)"],
+    ["gh/hosts.yml", () => path.join(project, "gh", "hosts.yml"), "GitHub CLI auth tokens (gh/hosts.yml)"],
+    ["~/.config/gh", () => path.join(home, ".config", "gh", "config.yml"), "GitHub CLI config (~/.config/gh)"],
+    ["~/.config/hub", () => path.join(home, ".config", "hub"), "hub CLI config (~/.config/hub)"],
+    ["~/.config/op", () => path.join(home, ".config", "op", "config"), "1Password CLI config (~/.config/op)"],
+    ["~/.azure", () => path.join(home, ".azure", "accessTokens.json"), "Azure CLI credentials (~/.azure)"],
+    ["keyrings", () => path.join(home, ".local", "share", "keyrings", "login.keyring"), "Linux keyrings (~/.local/share/keyrings)"],
+    ["~/.zsh_sessions", () => path.join(home, ".zsh_sessions", "ABC.session"), "per-session shell history directory (~/.zsh_sessions, ~/.bash_sessions)"],
+    ["~/.bash_sessions", () => path.join(home, ".bash_sessions", "ABC.session"), "per-session shell history directory (~/.zsh_sessions, ~/.bash_sessions)"],
+    ["*_history", () => path.join(project, "custom_history"), "history file (*_history, *.history)"],
+    ["*.history", () => path.join(project, "foo.history"), "history file (*_history, *.history)"],
+    ["_history.txt", () => path.join(project, "my_history.txt"), "history file (*_history, *.history)"],
+    ["ConsoleHost_history.txt", () => path.join(project, "ConsoleHost_history.txt"), "PowerShell history (ConsoleHost_history.txt)"],
+    ["Vivaldi mac", () => path.join(home, "Library", "Application Support", "Vivaldi", "Default", "History"), "Vivaldi browser data directory"],
+    ["Opera mac", () => path.join(home, "Library", "Application Support", "com.operasoftware.Opera", "Cookies"), "Opera browser data directory"],
+    ["vivaldi linux", () => path.join(home, ".config", "vivaldi", "Default", "Login Data"), "Vivaldi browser data directory"],
+    ["opera linux", () => path.join(home, ".config", "opera", "Cookies"), "Opera browser data directory"],
+    [".kube any home", () => "/Users/x/.kube/config", "Kubernetes config (~/.kube)"],
+    [".kube windows", () => "C:\\Users\\x\\.kube\\config", "Kubernetes config (~/.kube)"],
+    [".docker/config.json other home", () => "/home/other/.docker/config.json", "Docker config (~/.docker/config.json)"],
+    [".docker/config.json windows", () => "C:\\Users\\x\\.docker\\config.json", "Docker config (~/.docker/config.json)"],
+    ["/etc/shadow", () => "/etc/shadow", "system password hashes (/etc/shadow)"],
+    ["/etc/sudoers", () => "/etc/sudoers", "sudo configuration (/etc/sudoers)"],
+  ];
+
+  it.each(cases)("blocks %s with its specific reason", (_name, mk, reason) => {
+    expectReason(mk(), reason);
+  });
+
+  it("keeps lookalike source files allowed", () => {
+    expectAllowed(path.join(project, "src", "user_history.ts"));
+    expectAllowed(path.join(project, "src", "history.ts"));
+    expectAllowed(path.join(project, ".docker", "compose.yml"));
+    expectAllowed(path.join(project, "docs", "aws-setup.md"));
   });
 });
 

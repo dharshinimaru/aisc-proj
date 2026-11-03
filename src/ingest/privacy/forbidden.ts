@@ -44,6 +44,24 @@ const R = {
   history: 'shell/REPL history file',
   browser: 'browser data directory',
   keychain: 'macOS Keychain',
+  credentialsFile: 'file whose name contains "credentials"',
+  claudeJson: 'Claude Code state/auth file (~/.claude.json)',
+  pypirc: 'PyPI credentials (.pypirc)',
+  vaultToken: 'HashiCorp Vault token (.vault-token)',
+  terraformrc: 'Terraform CLI credentials config (.terraformrc)',
+  ghHosts: 'GitHub CLI auth tokens (gh/hosts.yml)',
+  ghDir: 'GitHub CLI config (~/.config/gh)',
+  hubDir: 'hub CLI config (~/.config/hub)',
+  opDir: '1Password CLI config (~/.config/op)',
+  azureDir: 'Azure CLI credentials (~/.azure)',
+  keyringsDir: 'Linux keyrings (~/.local/share/keyrings)',
+  sessionHistoryDir: 'per-session shell history directory (~/.zsh_sessions, ~/.bash_sessions)',
+  historySuffix: 'history file (*_history, *.history)',
+  powershellHistory: 'PowerShell history (ConsoleHost_history.txt)',
+  vivaldi: 'Vivaldi browser data directory',
+  opera: 'Opera browser data directory',
+  etcShadow: 'system password hashes (/etc/shadow)',
+  etcSudoers: 'sudo configuration (/etc/sudoers)',
   invalid: 'invalid path',
 } as const;
 
@@ -53,6 +71,13 @@ const HISTORY_BASENAMES = new Set([
   'fish_history', '.python_history', '.node_repl_history', '.psql_history',
   '.mysql_history', '.sh_history', '.lesshst', '.sqlite_history', '.irb_history',
 ]);
+const NAMED_BASENAMES: Record<string, string> = {
+  '.claude.json': R.claudeJson,
+  '.pypirc': R.pypirc,
+  '.vault-token': R.vaultToken,
+  '.terraformrc': R.terraformrc,
+  'consolehost_history.txt': R.powershellHistory,
+};
 const KEY_EXTS = ['.pem', '.key', '.p12', '.pfx', '.keystore', '.jks', '.ppk'];
 const KEY_PREFIXES = ['id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa'];
 
@@ -62,7 +87,17 @@ const HOME_DIRS: Array<[string, string]> = [
   ['.aws', R.awsDir],
   ['.gnupg', R.gpgDir],
   ['.config/gcloud', R.gcloudDir],
-  ['.kube', R.kubeDir],
+  ['.config/gh', R.ghDir],
+  ['.config/hub', R.hubDir],
+  ['.config/op', R.opDir],
+  ['.azure', R.azureDir],
+  ['.local/share/keyrings', R.keyringsDir],
+  ['.zsh_sessions', R.sessionHistoryDir],
+  ['.bash_sessions', R.sessionHistoryDir],
+  ['library/application support/vivaldi', R.vivaldi],
+  ['library/application support/com.operasoftware.opera', R.opera],
+  ['.config/vivaldi', R.vivaldi],
+  ['.config/opera', R.opera],
   ['library/keychains', R.keychain],
   // browsers, macOS
   ['library/application support/google/chrome', R.browser],
@@ -86,7 +121,6 @@ const HOME_DIRS: Array<[string, string]> = [
 
 /** Exact files relative to home. */
 const HOME_FILES: Array<[string, string]> = [
-  ['.docker/config.json', R.docker],
   ['.codex/auth.json', R.auth],
 ];
 
@@ -95,6 +129,9 @@ const ANYWHERE_SEQS: Array<[string[], string]> = [
   [['.ssh'], R.sshDir],
   [['.aws'], R.awsDir],
   [['.gnupg'], R.gpgDir],
+  [['.kube'], R.kubeDir],
+  [['.docker', 'config.json'], R.docker],
+  [['gh', 'hosts.yml'], R.ghHosts],
   [['appdata', 'local', 'google', 'chrome'], R.browser],
   [['appdata', 'local', 'microsoft', 'edge'], R.browser],
   [['appdata', 'local', 'bravesoftware'], R.browser],
@@ -143,10 +180,13 @@ function checkBasename(base: string): string | null {
   if (!base) return null;
   if (base === '.env' || base.startsWith('.env') || base.endsWith('.env')) return R.env;
   if (SECRET_BASENAMES.has(base)) return R.secretFile;
-  if (base.startsWith('credentials')) return R.secretFile;
+  if (base.includes('credentials')) return R.credentialsFile;
+  if (NAMED_BASENAMES[base]) return NAMED_BASENAMES[base];
   if (base === 'secrets' || base.startsWith('secrets.')) return R.secretFile;
   if (base === 'auth.json') return R.auth;
   if (HISTORY_BASENAMES.has(base)) return R.history;
+  // *_history / *.history: extensionless or .txt only, so src/user_history.ts stays readable
+  if (/[._]history(\.txt)?$/.test(base)) return R.historySuffix;
   if (KEY_PREFIXES.some((k) => base.startsWith(k))) return R.key;
   if (KEY_EXTS.some((e) => base.endsWith(e))) return R.key;
   return null;
@@ -166,7 +206,16 @@ function hasSeq(segs: string[], seq: string[]): boolean {
   return false;
 }
 
+const ABS_FILES: Array<[string, string]> = [
+  ['/etc/shadow', R.etcShadow],
+  ['/etc/sudoers', R.etcSudoers],
+];
+
 function checkOne(posixLowerPath: string, homes: string[]): string | null {
+  for (const [f, reason] of ABS_FILES) {
+    if (posixLowerPath === f || posixLowerPath === `/private${f}`) return reason;
+    if (f === '/etc/sudoers' && (posixLowerPath.startsWith('/etc/sudoers.d/') || posixLowerPath.startsWith('/private/etc/sudoers.d/'))) return reason;
+  }
   const segs = posixLowerPath.split('/').filter(Boolean);
   const base = segs[segs.length - 1] ?? '';
 
