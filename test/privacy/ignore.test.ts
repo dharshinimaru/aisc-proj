@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -236,6 +236,46 @@ describe('loadIntentIgnore: unreadable .intentignore', () => {
         ig,
       ),
     ).toBe(false);
+  });
+});
+
+describe('loadIntentIgnore: forbidden, oversize, and implausible content', () => {
+  it('fails closed on a .intentignore symlinked to a forbidden file and retains no content', () => {
+    const secret = path.join(root, 'id_rsa');
+    writeFileSync(secret, 'TOPSECRETKEYLINE\n*.log\n', 'utf8');
+    symlinkSync(secret, path.join(repo, '.intentignore'));
+    const ig = loadIntentIgnore(repo, { globalPath });
+    expect(ig.error).toBeTruthy();
+    expect(ig.patterns).toEqual([]);
+    expect(JSON.stringify(ig)).not.toContain('TOPSECRETKEYLINE');
+    expect(ig.error).not.toContain('TOPSECRETKEYLINE');
+    expect(ig.ignores('src/index.ts')).toBe(true);
+    expect(ig.filter(['a.ts'])).toEqual([]);
+  });
+
+  it('fails closed when the global file is a symlink to a forbidden file', () => {
+    const secret = path.join(root, '.env');
+    writeFileSync(secret, 'API_KEY=hunter2\n', 'utf8');
+    symlinkSync(secret, globalPath);
+    const ig = loadIntentIgnore(repo, { globalPath });
+    expect(ig.error).toBeTruthy();
+    expect(ig.patterns).toEqual([]);
+    expect(ig.ignores('a.ts')).toBe(true);
+  });
+
+  it('fails closed on an oversize file', () => {
+    writeRepoIgnore('a\n'.repeat(40 * 1024));
+    const ig = loadIntentIgnore(repo, { globalPath });
+    expect(ig.error).toBeTruthy();
+    expect(ig.patterns).toEqual([]);
+    expect(ig.ignores('src/index.ts')).toBe(true);
+  });
+
+  it('drops lines longer than 200 chars from patterns', () => {
+    writeRepoIgnore(`*.log\n${'x'.repeat(201)}\nkey with spaces ${'y'.repeat(300)}\n`);
+    const ig = loadIntentIgnore(repo, { globalPath });
+    expect(ig.error).toBeUndefined();
+    expect(ig.patterns).toEqual(['*.log']);
   });
 });
 

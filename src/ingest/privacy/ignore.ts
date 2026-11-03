@@ -1,7 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import ignore from 'ignore';
+import { assertReadable } from './forbidden.js';
 
 export interface IntentIgnore {
   ignores(relPath: string): boolean;
@@ -15,14 +16,32 @@ export interface LoadOpts {
   globalPath?: string;
 }
 
-/** Returns lines, [] if missing, or throws for any other read error. */
+const MAX_IGNORE_BYTES = 64 * 1024;
+const MAX_LINE_LEN = 200;
+
+/** A line that plausibly is a gitignore glob; anything else is dropped, never retained. */
+function plausibleGlob(line: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return line.length <= MAX_LINE_LEN && !/[\x00-\x08\x0e-\x1f\x7f]/.test(line);
+}
+
+/**
+ * Returns plausible lines, [] if missing, or throws for any other read error.
+ * Checks the forbidden-path guard (realpath-aware) before reading, caps size,
+ * and skips non-regular files by failing closed.
+ */
 function readPatterns(file: string): string[] {
+  assertReadable(file);
+  let st;
   try {
-    return readFileSync(file, 'utf8').split(/\r?\n/);
+    st = statSync(file);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw e;
   }
+  if (!st.isFile()) throw new Error('not a regular file');
+  if (st.size > MAX_IGNORE_BYTES) throw new Error('file too large');
+  return readFileSync(file, 'utf8').split(/\r?\n/).filter(plausibleGlob);
 }
 
 /** Normalize to repo-relative posix path, or null if outside the repo / unusable. */
