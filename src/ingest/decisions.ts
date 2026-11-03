@@ -236,9 +236,7 @@ function describeBash(command: string): string {
   return `Bash: ${keep ? `${cmd} ${second}` : cmd}`;
 }
 
-function describeAction(uses: Turn["toolUses"]): string | undefined {
-  const use = [...uses].reverse().find((t) => !isAskTool(t.name));
-  if (!use) return undefined;
+function describeUse(use: Turn["toolUses"][number]): string {
   let d: string;
   if (use.name === "Bash") {
     const cmd = inputRec(use.input).command;
@@ -251,6 +249,11 @@ function describeAction(uses: Turn["toolUses"]): string | undefined {
     d = use.name;
   }
   return redactSummary(d);
+}
+
+function describeAction(uses: Turn["toolUses"]): string | undefined {
+  const use = [...uses].reverse().find((t) => !isAskTool(t.name));
+  return use ? describeUse(use) : undefined;
 }
 
 function stackFromPaths(paths: string[]): string[] {
@@ -285,8 +288,16 @@ const TYPE_PATTERNS: Array<[DecisionType, RegExp]> = [
 // tie-break order, most specific first
 const TYPE_PRIORITY: DecisionType[] = ["destructive", "library_choice", "file_placement", "done_ness", "scope"];
 
+/** Descriptions of read-only tool actions say nothing about intent; filenames mislead keywords. */
+const READ_ONLY_DESC = /^\s*(Read|Glob|Grep|LS)(:|\s*$)/;
+const FILE_LIKE = /\S*[\\/]\S*|\S+\.[A-Za-z0-9]{1,6}\b\S*/g;
+
 function classify(...texts: Array<string | undefined>): DecisionType {
-  const hay = texts.filter(Boolean).join(" \n ").toLowerCase();
+  const hay = texts
+    .filter((t): t is string => !!t && !READ_ONLY_DESC.test(t))
+    .map((t) => t.replace(FILE_LIKE, " "))
+    .join(" \n ")
+    .toLowerCase();
   let best: DecisionType = "ask_or_proceed";
   let bestScore = 0;
   for (const type of TYPE_PRIORITY) {
@@ -303,17 +314,22 @@ function classify(...texts: Array<string | undefined>): DecisionType {
 
 // ─── Answer + correction matching ─────────────────────────────────────
 
-const CORRECTION_START = /^\s*(no|nope|don'?t|do not|stop|wait|actually|revert|undo|wrong|hold on)\b/i;
-const CORRECTION_ANY = /\b(instead|actually|revert|undo|roll ?back|wrong|rather|don'?t|do not|stop)\b/i;
+const CORRECTION_START =
+  /^\s*(?:no|nope|don'?t|do not|stop|wait|hold on|hmm+|actually|instead|revert|undo|wrong|let'?s not|lets not|can you instead|could you instead|rather|just(?=\s+\S))\b/i;
+const CORRECTION_ANY = /\b(instead|don'?t|do not|revert|undo|rather than|let'?s not|lets not)\b/i;
+const CORRECTION_ANY_WINDOW = 300; // contains-anywhere markers only scan the opening of a message
+const MAX_CORRECTION_LEN = 400; // longer messages are new task prompts, not corrections
+const PASTED_LED = /^\s*(<pasted_content|\[Image\b)/i;
 const REVERT = /\b(revert|undo|roll ?back)\b/i;
-const YES = /^\s*(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|sounds good|please do|proceed|y)\b/i;
+const INTERRUPTED = /^\s*\[Request interrupted by user/i;
+const YES =
+  /^\s*(yes|yeah|yep|yup|sure|ok|okay|k|go ahead|go|do it|sounds good|please do|proceed|continue|lgtm|ship it|looks good|approved?|y)\b/i;
 const NO = /^\s*(no|nope|n)\b[\s.!]*$/i;
 const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth"];
-const MAX_TEXT_ANSWER_LEN = 300;
-const MAX_ANSWER_LEN = 600; // longer human turns are far more likely to be fresh task prompts
 
 function isCorrection(text: string): boolean {
-  return CORRECTION_START.test(text) || CORRECTION_ANY.test(text);
+  if (text.length > MAX_CORRECTION_LEN || PASTED_LED.test(text)) return false;
+  return CORRECTION_START.test(text) || CORRECTION_ANY.test(text.slice(0, CORRECTION_ANY_WINDOW));
 }
 
 function matchOption(text: string, options: string[]): string | undefined {
@@ -368,6 +384,25 @@ function groupBySession(turns: Turn[]): Turn[][] {
   return [...groups.values()];
 }
 
+function lastSentence(raw: string): string {
+  const t = stripCode(raw).trim();
+  const parts = t.split(/\n|(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+
+/** Description of the agent's most recent action in the window, else `said: <summary>`. */
+function describeWindow(blocks: Block[]): string | undefined {
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const d = describeAction(blocks[i]?.toolUses ?? []);
+    if (d) return d;
+  }
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const s = lastSentence(blocks[i]?.text ?? "");
+    if (s) return `said: ${redactSummary(s, 70)}`;
+  }
+  return undefined;
+}
+
 export function extractDecisions(turns: Turn[], opts: { userId?: string } = {}): Decision[] {
   const userId = opts.userId ?? "local";
   const out: Decision[] = [];
@@ -377,9 +412,25 @@ export function extractDecisions(turns: Turn[], opts: { userId?: string } = {}):
     let since: Block[] = [];
     let open: Block | undefined; // block currently being merged
     let lastWasAssistant = false;
+    let humanSeen = 0;
     const recentPaths: string[] = [];
+    const usesById = new Map<string, Turn["toolUses"][number]>();
 
     for (const turn of session) {
+      const mk = (u: Turn): Pick<Decision, "id" | "userId" | "timestamp" | "source" | "agent" | "chosenBy" | "context"> => ({
+        id: sha1(`${u.sessionId}:${u.uuid}`),
+        userId,
+        timestamp: u.timestamp,
+        source: "history",
+        agent: "claude_code",
+        chosenBy: "user",
+        context: {
+          ...(u.repo ? { repo: u.repo } : {}),
+          stack: stackFromPaths(recentPaths),
+          phase: "unknown",
+        },
+      });
+
       if (turn.role === "assistant") {
         if (lastWasAssistant && open) {
           open.text = [open.text, turn.text].filter(Boolean).join("\n");
@@ -390,6 +441,7 @@ export function extractDecisions(turns: Turn[], opts: { userId?: string } = {}):
         }
         lastWasAssistant = true;
         for (const u of turn.toolUses) {
+          if (u.id) usesById.set(u.id, u);
           const p = filePathOf(u.input);
           if (p) recentPaths.push(p);
         }
@@ -398,7 +450,7 @@ export function extractDecisions(turns: Turn[], opts: { userId?: string } = {}):
       }
       lastWasAssistant = false;
       if (!turn.isHuman) {
-        // AskUserQuestion answers arrive as tool_result content, not as a human turn.
+        // 1) AskUserQuestion answers arrive as tool_result content, not as a human turn.
         const lastBlock = since[since.length - 1];
         const ask = lastBlock?.toolUses.find((t) => isAskTool(t.name));
         const res = ask ? turn.toolResults.find((r) => r.toolUseId === ask.id) : undefined;
@@ -408,26 +460,36 @@ export function extractDecisions(turns: Turn[], opts: { userId?: string } = {}):
           if (answer) {
             const eq = info.options.find((o) => o.toLowerCase() === answer.trim().toLowerCase());
             const chosen = eq ?? redactSummary(answer);
+            const accepted = info.proposed !== undefined && chosen.toLowerCase() === info.proposed.toLowerCase();
             out.push({
-              id: sha1(`${turn.sessionId}:${turn.uuid}`),
-              userId,
-              timestamp: turn.timestamp,
-              source: "history",
-              agent: "claude_code",
-              chosenBy: "user",
+              ...mk(turn),
               type: classify(info.question, info.options.join(" "), answer.slice(0, 300)),
-              context: {
-                ...(turn.repo ? { repo: turn.repo } : {}),
-                stack: stackFromPaths(recentPaths),
-                phase: "unknown",
-              },
               options: info.options,
               ...(info.proposed ? { proposed: info.proposed } : {}),
               chosen,
-              signal: "answer",
+              signal: accepted ? "accept" : "answer",
               outcome: { status: "kept" },
             });
           }
+          continue;
+        }
+        // 2) user-sourced permission decisions (config/hook/classifier are not the user)
+        const pres = turn.toolResults.find(
+          (r) => r.permission && r.permission.source.toLowerCase().startsWith("user"),
+        );
+        const use = pres ? usesById.get(pres.toolUseId) : undefined;
+        if (pres?.permission && use && !isAskTool(use.name)) {
+          const proposed = describeUse(use);
+          const accept = pres.permission.decision === "accept";
+          out.push({
+            ...mk(turn),
+            type: classify(proposed),
+            options: [],
+            proposed,
+            chosen: accept ? "accept" : "reject",
+            signal: accept ? "accept" : "correction",
+            outcome: { status: accept ? "kept" : "reverted" },
+          });
         }
         continue; // tool results do not close the window
       }
@@ -435,62 +497,103 @@ export function extractDecisions(turns: Turn[], opts: { userId?: string } = {}):
       const blocks = since;
       since = [];
       open = undefined;
-      if (blocks.length === 0 || turn.text.length > MAX_ANSWER_LEN) continue;
+      humanSeen++;
+      if (humanSeen === 1) continue; // task goal, not a decision
       const last = blocks[blocks.length - 1];
       if (!last) continue;
 
-      const base = {
-        id: sha1(`${turn.sessionId}:${turn.uuid}`),
-        userId,
-        timestamp: turn.timestamp,
-        source: "history" as const,
-        agent: "claude_code" as const,
-        chosenBy: "user" as const,
-      };
-      const baseContext = {
-        ...(turn.repo ? { repo: turn.repo } : {}),
-        stack: stackFromPaths(recentPaths),
-        phase: "unknown" as const,
-      };
+      const text = turn.text;
+      const lastIsAsk = last.toolUses.some((t) => isAskTool(t.name));
+      const windowDesc = describeWindow(blocks);
 
-      // Structured questions are answered via tool_result (handled above); never consume free text.
-      if (last.toolUses.some((t) => isAskTool(t.name))) continue;
-
-      // A) question -> answer (preferred)
-      if (isQuestionBlock(last)) {
-        if (turn.text.length > MAX_TEXT_ANSWER_LEN) continue;
-        const info = askInfoFromBlock(last);
-        const chosen = summarizeAnswer(turn.text, info);
+      // 3) interrupted
+      if (INTERRUPTED.test(text)) {
         out.push({
-          ...base,
-          type: classify(info.question, info.options.join(" "), turn.text.slice(0, 300)),
-          context: baseContext,
-          options: info.options,
-          ...(info.proposed ? { proposed: info.proposed } : {}),
-          chosen,
-          signal: "answer" as Signal,
+          ...mk(turn),
+          type: classify(windowDesc),
+          options: [],
+          ...(windowDesc ? { proposed: windowDesc } : {}),
+          chosen: "interrupted",
+          signal: "correction",
           outcome: { status: "kept" },
         });
         continue;
       }
 
-      // B) action -> correction
-      if (!isCorrection(turn.text)) continue;
-      const action = [...blocks].reverse().find((b) => b.toolUses.some((t) => !isAskTool(t.name)));
-      if (!action) continue;
-      const proposed = describeAction(action.toolUses);
-      const signal: Signal = REVERT.test(turn.text) ? "revert" : "correction";
+      const questionLike = !lastIsAsk && isQuestionBlock(last);
+      const info = questionLike ? askInfoFromBlock(last) : undefined;
+
+      // 4) correction markers
+      if (isCorrection(text)) {
+        const proposed = info?.proposed ?? windowDesc;
+        const revert = REVERT.test(text.slice(0, CORRECTION_ANY_WINDOW));
+        out.push({
+          ...mk(turn),
+          type: classify(info?.question, proposed, text.slice(0, 300)),
+          options: info?.options ?? [],
+          ...(proposed ? { proposed } : {}),
+          chosen: redactSummary(firstSentence(text)),
+          signal: revert ? "revert" : "correction",
+          outcome: { status: "reverted" },
+        });
+        continue;
+      }
+
+      // 5) text answer to a question
+      if (info) {
+        const affirm = YES.test(text);
+        const matched = affirm ? undefined : matchOption(text, info.options);
+        const chosen = matched
+          ? matched
+          : affirm
+            ? (info.proposed ?? "accept")
+            : NO.test(text)
+              ? "no"
+              : PASTED_LED.test(text)
+                ? "new instruction"
+                : redactSummary(firstSentence(text));
+        out.push({
+          ...mk(turn),
+          type: classify(info.question, info.options.join(" "), text.slice(0, 300)),
+          options: info.options,
+          ...(info.proposed ? { proposed: info.proposed } : {}),
+          chosen,
+          signal: affirm ? "accept" : "answer",
+          outcome: { status: "kept" },
+        });
+        continue;
+      }
+
+      // 6) user moves on: implicit accept of the agent's last action
+      if (!windowDesc) continue;
       out.push({
-        ...base,
-        type: classify(proposed, turn.text.slice(0, 300)),
-        context: baseContext,
+        ...mk(turn),
+        type: classify(windowDesc),
         options: [],
-        ...(proposed ? { proposed } : {}),
-        chosen: redactSummary(firstSentence(turn.text)),
-        signal,
-        outcome: { status: "reverted" },
+        proposed: windowDesc,
+        chosen: PASTED_LED.test(text) ? "new instruction" : "accept",
+        signal: "accept",
+        outcome: { status: "kept" },
       });
     }
   }
   return out;
+}
+
+/** Pure diagnostics for extraction coverage. */
+export function extractionStats(turns: Turn[]): {
+  humanTurns: number;
+  firstInSession: number;
+  decisions: number;
+  bySignal: Record<string, number>;
+} {
+  const humanTurns = turns.filter((t) => t.role === "user" && t.isHuman).length;
+  const firstInSession = groupBySession(turns).filter((g) => g.some((t) => t.role === "user" && t.isHuman)).length;
+  const ds = extractDecisions(turns);
+  const bySignal: Record<string, number> = {};
+  for (const d of ds) {
+    const k = d.signal ?? "none";
+    bySignal[k] = (bySignal[k] ?? 0) + 1;
+  }
+  return { humanTurns, firstInSession, decisions: ds.length, bySignal };
 }

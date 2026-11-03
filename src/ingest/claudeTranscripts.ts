@@ -18,6 +18,8 @@ export interface ToolResult {
   isError: boolean;
   /** tool_result text, capped at 600 chars. In memory only. */
   content?: string;
+  /** Permission decision attached to the line (decision + source only). */
+  permission?: { decision: "accept" | "reject"; source: string };
 }
 
 export interface Turn {
@@ -44,7 +46,32 @@ const SKIP_TYPES = new Set([
   "permission-mode",
 ]);
 
-const NON_HUMAN_PREFIXES = ["<command-name>", "<local-command", "<system-reminder>"];
+const NON_HUMAN_PREFIXES = [
+  "<command-name>",
+  "<local-command",
+  "<system-reminder>",
+  "<task-notification",
+  "<bash-input",
+  "<bash-stdout",
+  "<bash-stderr",
+  "<user-prompt-submit-hook",
+  "Caveat:",
+];
+
+function parsePermission(v: unknown): ToolResult["permission"] | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const r = v as Record<string, unknown>;
+  const decision = r.decision;
+  if (decision !== "accept" && decision !== "reject") return undefined;
+  let source = "";
+  if (typeof r.source === "string") source = r.source;
+  else if (r.source && typeof r.source === "object") {
+    const o = r.source as Record<string, unknown>;
+    const inner = o.type ?? o.source ?? o.name;
+    if (typeof inner === "string") source = inner;
+  }
+  return { decision, source: source.slice(0, 40) };
+}
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -108,6 +135,9 @@ function parseLine(line: string): Turn | null {
   } else {
     return null;
   }
+
+  const permission = parsePermission(rec.permissionDecision);
+  if (permission) for (const r of toolResults) r.permission = permission;
 
   const cwd = str(rec.cwd);
   const trimmed = text.trimStart();

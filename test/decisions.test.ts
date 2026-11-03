@@ -2,8 +2,10 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { parseTranscriptText, type Turn } from "../src/ingest/claudeTranscripts.js";
-import { extractDecisions, redactSummary } from "../src/ingest/decisions.js";
+import { extractDecisions, extractionStats, redactSummary } from "../src/ingest/decisions.js";
+import type { Decision } from "../src/shared/schema.js";
 
 const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/transcripts/", import.meta.url));
 const fixtureTurns = (name: string): Turn[] =>
@@ -160,7 +162,7 @@ describe("extractDecisions / question.jsonl", () => {
     expect(d).toBeDefined();
     expect(d?.options).toEqual(["LRU", "TTL only"]);
     expect(d?.proposed).toBe("LRU");
-    expect(d?.signal).toBe("answer");
+    expect(d?.signal).toBe("accept");
     expect(d?.chosenBy).toBe("user");
     expect(d?.outcome).toEqual({ status: "kept" });
     expect(d?.timestamp).toBe("2026-03-01T10:00:20.000Z");
@@ -254,7 +256,7 @@ describe("extractDecisions / synthetic turns", () => {
   describe("long human replies", () => {
     const longReply = "yes, go with that. " + "The reasoning here is long and detailed. ".repeat(8);
 
-    it("produces no decision for a >300 char reply to a text question", () => {
+    it("produces a decision for a >300 char reply to a text question", () => {
       expect(longReply.length).toBeGreaterThan(300);
       expect(longReply.length).toBeLessThan(600);
       const decisions = extractDecisions([
@@ -262,7 +264,13 @@ describe("extractDecisions / synthetic turns", () => {
         assistant("a1", QUESTION),
         human("h2", longReply),
       ]);
-      expect(decisions).toEqual([]);
+      expect(decisions).toHaveLength(1);
+      const [d] = decisions;
+      expect(d?.signal).toBe("accept");
+      expect(d?.chosen).toBe("Redis");
+      expect(d?.chosen).toBe(d?.proposed);
+      expect(d?.chosen?.length).toBeLessThanOrEqual(80);
+      expect(d?.chosen).not.toMatch(/[\r\n]/);
     });
 
     it("control: the same question with a short reply does produce a decision", () => {
@@ -404,5 +412,353 @@ describe("extractDecisions / synthetic turns", () => {
         }
       }
     });
+  });
+});
+
+// ─── (4) extractor behaviour over inline synthetic turns ──────────────
+
+const OTHER_SESSION = "sess-synth-0002";
+const Q_REDIS = "Should I use Redis or an in-memory cache?";
+
+type ToolUse = Turn["toolUses"][number];
+const edit = (id: string, file_path: string): ToolUse => ({ id, name: "Edit", input: { file_path } });
+const bash = (id: string, command: string): ToolUse => ({ id, name: "Bash", input: { command } });
+const inSession = (t: Turn, sessionId: string): Turn => ({ ...t, sessionId });
+const sha1 = (s: string): string => createHash("sha1").update(s).digest("hex");
+const freeTextOf = (d: Decision): string[] => [
+  ...d.options,
+  ...(d.proposed !== undefined ? [d.proposed] : []),
+  ...(d.chosen !== undefined ? [d.chosen] : []),
+];
+
+function permissionTurn(
+  uuid: string,
+  toolUseId: string,
+  permission: { decision: "accept" | "reject"; source: string },
+): Turn {
+  return {
+    ...toolResultTurn(uuid, toolUseId, ""),
+    toolResults: [{ toolUseId, isError: false, content: "", permission }],
+  };
+}
+
+describe("extractDecisions / first human turn of a session", () => {
+  it("yields no decision for the first human turn, even with a correction-like opener", () => {
+    expect(extractDecisions([human("h1", "no, don't do that")])).toEqual([]);
+    expect(
+      extractDecisions([human("h1", "Fix the login redirect"), assistant("a1", "Fixed it.", [edit("t1", "/x/src/login.ts")])]),
+    ).toEqual([]);
+  });
+
+  it("applies per session: each session's first human turn is skipped", () => {
+    const decisions = extractDecisions([
+      human("a-h1", "Fix the login redirect"),
+      assistant("a-a1", "Fixed it.", [edit("t1", "/x/src/login.ts")]),
+      inSession(human("b-h1", "Tidy the readme"), OTHER_SESSION),
+      inSession(assistant("b-a1", "I rewrote the intro."), OTHER_SESSION),
+    ]);
+    expect(decisions).toEqual([]);
+  });
+});
+
+describe("extractDecisions / implicit accept of the last action", () => {
+  it("'go' after non-question assistant text is an accept with a said: proposal", () => {
+    const decisions = extractDecisions([
+      human("h1", "Tidy the readme intro"),
+      assistant("a1", "I rewrote the intro section to be shorter."),
+      human("h2", "go"),
+    ]);
+    expect(decisions).toHaveLength(1);
+    const [d] = decisions;
+    expect(d?.signal).toBe("accept");
+    expect(d?.chosen).toBe("accept");
+    expect(d?.proposed?.startsWith("said: ")).toBe(true);
+    expect(d?.outcome).toEqual({ status: "kept" });
+  });
+
+  it("'go' after a tool_use proposes the tool description", () => {
+    const decisions = extractDecisions([
+      human("h1", "Install the date helper"),
+      assistant("a1", "Installing it now.", [bash("t1", "npm install date-fns")]),
+      human("h2", "go"),
+    ]);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]?.proposed).toBe("Bash: npm install");
+    expect(decisions[0]?.chosen).toBe("accept");
+    expect(decisions[0]?.signal).toBe("accept");
+  });
+});
+
+describe("extractDecisions / interruptions", () => {
+  it("'[Request interrupted by user' is a correction with chosen 'interrupted'", () => {
+    const decisions = extractDecisions([
+      human("h1", "Run the tests"),
+      assistant("a1", "Running the suite.", [bash("t1", "npm test")]),
+      human("h2", "[Request interrupted by user for tool use]"),
+    ]);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]?.chosen).toBe("interrupted");
+    expect(decisions[0]?.signal).toBe("correction");
+    expect(decisions[0]?.proposed).toBe("Bash: npm test");
+  });
+});
+
+describe("extractDecisions / soft corrections", () => {
+  it.each([
+    "can you instead use the stdlib?",
+    "let's not add that dependency",
+    "wait, that is the wrong file",
+    "hmm, not sure that is right",
+    "actually, use the other helper",
+    "just do the config file",
+    "use the stdlib instead",
+  ])("treats %j as a correction", (reply) => {
+    const decisions = extractDecisions([
+      human("h1", "Add a date helper"),
+      assistant("a1", "I'll add lodash for it.", [edit("t1", "/home/test/proj-alpha/src/utils.ts")]),
+      human("h2", reply),
+    ]);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]?.signal).toBe("correction");
+    expect(decisions[0]?.outcome.status).toBe("reverted");
+    expect(decisions[0]?.proposed).toBe("Edit: utils.ts");
+  });
+});
+
+describe("extractDecisions / revert signal", () => {
+  it.each(["undo that", "revert that", "please revert that edit"])("%j is signal revert", (reply) => {
+    const decisions = extractDecisions([
+      human("h1", "Add a helper"),
+      assistant("a1", "I'll add it.", [edit("t1", "/home/test/proj-alpha/src/utils.ts")]),
+      human("h2", reply),
+    ]);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]?.signal).toBe("revert");
+    expect(decisions[0]?.outcome.status).toBe("reverted");
+  });
+});
+
+describe("extractDecisions / long messages are not corrections", () => {
+  const LONG_START = "Don't rework the parser, but add tests for the edge cases. ";
+  const LONG = LONG_START + "The new tests should cover the empty input, the redacted fields, and the permission branch in detail. ".repeat(4);
+
+  it("a >400 char message containing \"don't\" early is accept, not correction", () => {
+    expect(LONG.length).toBeGreaterThan(400);
+    const decisions = extractDecisions([
+      human("h1", "Add a helper"),
+      assistant("a1", "I'll add it.", [edit("t1", "/home/test/proj-alpha/src/utils.ts")]),
+      human("h2", LONG),
+    ]);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]?.signal).toBe("accept");
+    expect(decisions[0]?.chosen).toBe("accept");
+  });
+
+  it("control: the same opener in a short message is a correction", () => {
+    const decisions = extractDecisions([
+      human("h1", "Add a helper"),
+      assistant("a1", "I'll add it.", [edit("t1", "/home/test/proj-alpha/src/utils.ts")]),
+      human("h2", LONG_START.trim()),
+    ]);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]?.signal).toBe("correction");
+  });
+});
+
+describe("extractDecisions / pasted content and images", () => {
+  it.each([
+    '<pasted_content id="p-9f8e7d6c5b4a">Here is the log, token sk-abcdef1234567890</pasted_content>',
+    "[Image #3] make the button blue instead of red",
+  ])("%j is chosen as 'new instruction' and never echoes tag text or ids", (reply) => {
+    const decisions = extractDecisions([
+      human("h1", "Add a helper"),
+      assistant("a1", "I'll add it.", [edit("t1", "/home/test/proj-alpha/src/utils.ts")]),
+      human("h2", reply),
+    ]);
+    expect(decisions).toHaveLength(1);
+    const [d] = decisions;
+    expect(d?.chosen).toBe("new instruction");
+    const serialized = JSON.stringify(d);
+    expect(serialized).not.toMatch(/pasted_content|p-9f8e|Image #|\[Image|sk-abc/);
+  });
+});
+
+describe("extractDecisions / user permission results", () => {
+  const base = (): Turn[] => [
+    human("h1", "Clean up the build output"),
+    assistant("a1", "Removing the old build folder.", [bash("toolu_p1", "rm -rf dist")]),
+  ];
+
+  it("user_temporary accept becomes an accept decision with the matching tool_use as proposed", () => {
+    const decisions = extractDecisions([
+      ...base(),
+      permissionTurn("p1", "toolu_p1", { decision: "accept", source: "user_temporary" }),
+    ]);
+    expect(decisions).toHaveLength(1);
+    const [d] = decisions;
+    expect(d?.proposed).toBe("Bash: rm -rf");
+    expect(d?.chosen).toBe("accept");
+    expect(d?.signal).toBe("accept");
+    expect(d?.outcome).toEqual({ status: "kept" });
+    expect(d?.type).toBe("destructive");
+  });
+
+  it("user_reject becomes a correction with chosen reject and reverted outcome", () => {
+    const decisions = extractDecisions([
+      ...base(),
+      permissionTurn("p1", "toolu_p1", { decision: "reject", source: "user_reject" }),
+    ]);
+    expect(decisions).toHaveLength(1);
+    const [d] = decisions;
+    expect(d?.proposed).toBe("Bash: rm -rf");
+    expect(d?.chosen).toBe("reject");
+    expect(d?.signal).toBe("correction");
+    expect(d?.outcome).toEqual({ status: "reverted" });
+  });
+
+  it.each(["config", "hook", "classifier"])("%s-sourced permission decisions produce no decision", (source) => {
+    const decisions = extractDecisions([
+      ...base(),
+      permissionTurn("p1", "toolu_p1", { decision: "accept", source }),
+    ]);
+    expect(decisions).toEqual([]);
+  });
+});
+
+describe("extractDecisions / type heuristic", () => {
+  it("a filename containing destructive words does not make a Read decision destructive", () => {
+    const decisions = extractDecisions([
+      human("h1", "Check the screenshots"),
+      assistant("a1", "Opening the screenshot.", [
+        { id: "t1", name: "Read", input: { file_path: "/home/test/proj-alpha/shots/08-before-delete.png" } },
+      ]),
+      human("h2", "go"),
+    ]);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]?.proposed).toBe("Read: 08-before-delete.png");
+    expect(decisions[0]?.type).not.toBe("destructive");
+    expect(decisions[0]?.type).toBe("ask_or_proceed");
+  });
+
+  it("a filename containing destructive words does not make an Edit decision destructive", () => {
+    const decisions = extractDecisions([
+      human("h1", "Document the cleanup"),
+      assistant("a1", "Adding the note.", [edit("t1", "/home/test/proj-alpha/docs/08-before-delete.md")]),
+      human("h2", "go"),
+    ]);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]?.type).not.toBe("destructive");
+  });
+
+  it.each([
+    ["Read", { id: "t1", name: "Read", input: { file_path: "/home/test/proj-alpha/db/migrations/0001-init.sql" } }],
+    ["Grep", { id: "t1", name: "Grep", input: { pattern: "delete" } }],
+    ["Glob", { id: "t1", name: "Glob", input: { pattern: "**/*remove*" } }],
+  ] as Array<[string, ToolUse]>)("read-only %s targets do not drive the type", (_name, use) => {
+    const decisions = extractDecisions([
+      human("h1", "Look around the project"),
+      assistant("a1", "Checking it.", [use]),
+      human("h2", "go"),
+    ]);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]?.type).toBe("ask_or_proceed");
+  });
+});
+
+describe("extractionStats", () => {
+  it("counts human turns, first-in-session turns, decisions, and signals", () => {
+    const turns: Turn[] = [
+      human("h1", "Add helper"),
+      assistant("a1", "I'll add it.", [edit("t1", "/home/test/proj-alpha/src/utils.ts")]),
+      human("h2", "undo that"),
+      toolResultTurn("r1", "t-unrelated", "ok"),
+      inSession(human("h3", "Tidy readme"), OTHER_SESSION),
+      inSession(assistant("a2", "I rewrote it."), OTHER_SESSION),
+      inSession(human("h4", "go"), OTHER_SESSION),
+    ];
+    expect(extractionStats(turns)).toEqual({
+      humanTurns: 4,
+      firstInSession: 2,
+      decisions: 2,
+      bySignal: { revert: 1, accept: 1 },
+    });
+  });
+});
+
+describe("extractDecisions / at most one decision per human turn", () => {
+  const turns: Turn[] = [
+    human("h1", "Add a cache for lookups"),
+    assistant("a1", Q_REDIS),
+    human("h2", "yes"),
+    assistant("a2", "I'll add it.", [edit("t2", "/x/y/utils.ts")]),
+    human("h3", "actually, revert that"),
+    assistant("a3", "Done, I added the test."),
+    human("h4", "go"),
+    assistant("a4", "Should I also add docs?"),
+    human("h5", "2"),
+    human("h6", "<pasted_content id=\"p-1\">log output</pasted_content>"),
+    assistant("a5", "Running it.", [bash("t5", "npm test")]),
+    human("h7", "[Request interrupted by user]"),
+    human("h8", "let's not do that"),
+  ];
+
+  it("each human turn is the source of at most one decision, and ids are unique", () => {
+    const decisions = extractDecisions(turns);
+    const humanIds = turns.filter((t) => t.isHuman).map((t) => sha1(`${t.sessionId}:${t.uuid}`));
+    for (const id of humanIds) {
+      expect(decisions.filter((d) => d.id === id).length).toBeLessThanOrEqual(1);
+    }
+    for (const d of decisions) expect(humanIds).toContain(d.id);
+    expect(new Set(decisions.map((d) => d.id)).size).toBe(decisions.length);
+    expect(decisions.length).toBeLessThanOrEqual(humanIds.length);
+  });
+});
+
+describe("extractDecisions / id determinism", () => {
+  it("each decision id is sha1 of sessionId:uuid of the human turn that produced it", () => {
+    const decisions = extractDecisions([
+      human("h1", "Add a helper"),
+      assistant("a1", "I'll add it.", [edit("t1", "/x/y/utils.ts")]),
+      human("h2", "undo that"),
+    ]);
+    expect(decisions.map((d) => d.id)).toEqual([sha1(`${SESSION}:h2`)]);
+  });
+});
+
+describe("extractDecisions / free-text length and shape under stress", () => {
+  it("every free-text field is <=80 chars and single-line for long, multi-line, and tool-driven input", () => {
+    const long = "word ".repeat(120);
+    const multi =
+      "line one is here\nline two is here\n\nline three with /home/test/proj-alpha/src/very/deep/path/file.ts and more words to pad it out past eighty characters";
+    const askTool: ToolUse = {
+      id: "t9",
+      name: "AskUserQuestion",
+      input: { questions: [{ question: "Which?", options: [{ label: long }, { label: "short (recommended)" }] }] },
+    };
+    const scenarios: Turn[][] = [
+      [human("h1", "Add cache"), assistant("a1", `Should I use Redis or an in-memory cache for ${long}?`), human("h2", multi)],
+      [human("h1", "Add cache"), assistant("a1", `${long}. Shall I continue with this approach?`), human("h2", "no")],
+      [human("h1", "Add cache"), assistant("a1", `Here is the plan:\n${long}`), human("h2", "go")],
+      [human("h1", "Add cache"), assistant("a1", `Plan:\n1. ${long}\n2. ${long}`), human("h2", "2")],
+      [human("h1", "Run it"), assistant("a1", "Running it.", [bash("t1", `npm run ${long}`)]), human("h2", long)],
+      [human("h1", "Run it"), assistant("a1", "Doing it.", [bash("t1", "npm install")]), human("h2", "[Request interrupted by user]")],
+      [human("h1", "Edit it"), assistant("a1", "Doing it.", [edit("t1", "/a/b/c.ts")]), human("h2", `actually ${multi}`)],
+      [
+        human("h1", "Pick one"),
+        assistant("a1", "", [askTool]),
+        toolResultTurn("r1", "t9", `User has answered your questions: "Which?"="${long}".`),
+      ],
+    ];
+    let checked = 0;
+    scenarios.forEach((turns, i) => {
+      for (const d of extractDecisions(turns)) {
+        for (const f of freeTextOf(d)) {
+          checked++;
+          expect(f.length, `scenario ${i}: ${JSON.stringify(f)}`).toBeLessThanOrEqual(80);
+          expect(f, `scenario ${i}: ${JSON.stringify(f)}`).not.toMatch(/[\r\n]/);
+        }
+      }
+    });
+    expect(checked).toBeGreaterThan(0);
   });
 });
