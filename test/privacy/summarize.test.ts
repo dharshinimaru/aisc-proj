@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { homedir } from 'node:os';
 import { summarizeCode, summarizeText } from '../../src/ingest/privacy/summarize.js';
 
 /** Literals / comments planted in code samples. None may ever appear in output. */
@@ -248,6 +249,37 @@ describe('summarizeCode: file paths', () => {
     expect(out).toBe('modified function parseConfig in project/src/config.ts');
     expect(out).not.toContain('Users');
     expect(out).not.toContain('alice');
+  });
+});
+
+describe('summarizeCode: path username scrubbing', () => {
+  const run = (filePath: string) => summarizeCode('function f() {}', { filePath, isNewFile: false });
+
+  it.each([
+    ['/home/alice/a.ts', 'alice', '~/a.ts'],
+    ['/Users/dharshinimarudhu/personify/src/x.ts', 'dharshinimarudhu', '~/personify/src/x.ts'],
+    ['C:\\Users\\bob\\app\\x.ts', 'bob', '~/app/x.ts'],
+    ['/root/proj/a.ts', 'root', '~/proj/a.ts'],
+  ])('%s hides the username', (filePath, user, shown) => {
+    const out = run(filePath);
+    expect(out).toContain('~');
+    expect(out).toContain(shown);
+    expect(out).not.toContain(user);
+    expect(out).not.toContain('Users');
+    expect(out).not.toContain('home/');
+  });
+
+  it('never emits the real home directory', () => {
+    const home = homedir();
+    const out = run(`${home}/proj/src/a.ts`);
+    expect(out).toContain('~/proj/src/a.ts');
+    expect(out).not.toContain(home);
+    const user = home.split('/').filter(Boolean).pop() ?? '';
+    if (user.length > 2) expect(out).not.toContain(user);
+  });
+
+  it('deep non-home absolute paths still trim to last 3 segments', () => {
+    expect(run('/srv/a/b/c/d.ts')).toContain('in b/c/d.ts');
   });
 });
 

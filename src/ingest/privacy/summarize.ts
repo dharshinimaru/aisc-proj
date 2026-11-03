@@ -6,6 +6,7 @@
  * package names, counts, and fixed phrases are emitted.
  */
 
+import { tildify } from "./paths.js";
 import { redactText } from "./redact.js";
 
 export interface SummarizeOptions {
@@ -145,13 +146,17 @@ const SENSITIVE_BASENAME = /^\.env|secret|credential|passw|token|\.pem$|\.key$|\
 
 function displayPath(filePath: string | undefined): string | undefined {
   if (!filePath) return undefined;
-  const segs = filePath.replace(/\\/g, "/").split("/").filter((s) => s && s !== "." && s !== ".." && s !== "~");
+  const scrubbed = tildify(filePath).replace(/\\/g, "/");
+  const homeRel = scrubbed === "~" || scrubbed.startsWith("~/");
+  const segs = scrubbed.split("/").filter((s) => s && s !== "." && s !== ".." && s !== "~");
   if (segs.length === 0) return undefined;
   const base = segs[segs.length - 1] ?? "";
   if (SENSITIVE_BASENAME.test(base)) return undefined;
-  const kept = filePath.startsWith("/") || /^[A-Za-z]:/.test(filePath) || filePath.startsWith("~") ? segs.slice(-3) : segs;
-  const out = kept.map((s) => ident(s)).filter(Boolean).join("/");
-  if (!out) return undefined;
+  const absolute = scrubbed.startsWith("/") || /^[A-Za-z]:/.test(scrubbed);
+  const kept = absolute || homeRel ? segs.slice(-3) : segs;
+  const joined = kept.map((s) => ident(s)).filter(Boolean).join("/");
+  if (!joined) return undefined;
+  const out = homeRel && segs.length <= 3 ? `~/${joined}` : joined;
   return out.length > 60 ? out.slice(-60) : out;
 }
 
