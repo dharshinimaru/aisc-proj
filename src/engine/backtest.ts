@@ -1,6 +1,11 @@
 /**
  * Backtest: learn rules on decisions older than `splitDays`, predict the most recent
- * `splitDays` of decisions, and score against what the user actually chose.
+ * `splitDays` of decisions, and score structurally (see verdict.ts / scoring.ts):
+ *  (a) accept vs reject of the agent's proposed action (exact), with reject recall/precision;
+ *  (b) for actual rejects with a known `instead`, whether a Haiku judge says the predicted
+ *      alternative has the same intent;
+ *  (c) multiple-choice decisions, exact option label.
+ * No combined number is reported.
  *
  * Pure and injectable (LlmClient is passed in). Privacy: the report holds counts and
  * aggregates only; no decision text is ever included in it.
@@ -9,7 +14,10 @@ import type { Decision, DecisionType, Rule } from "../shared/schema.js";
 import type { Evidence } from "../shared/contracts.js";
 import type { LlmClient } from "./llm.js";
 import { extractRules } from "./rules.js";
-import { SonnetPredictor, choicesMatch } from "./predictor.js";
+import { SonnetPredictor } from "./predictor.js";
+import { judgeSameIntent } from "./judge.js";
+import { scoreDecision, type Scored } from "./scoring.js";
+import { actualOutcome } from "./verdict.js";
 
 const DAY_MS = 86_400_000;
 const CONCURRENCY = 4;
@@ -17,31 +25,38 @@ const MAX_RULES = 8;
 const MAX_SIMILAR = 5;
 const HIGH_CONF = 0.9;
 
-export interface Bucket {
+export interface Rate {
   total: number;
-  correct: number;
-  accuracy: number;
+  hits: number;
+  rate: number;
+  ci95: [number, number];
 }
 
 export interface BacktestReport {
   trainCount: number;
   testCount: number;
   ruleCount: number;
-  total: number;
-  correct: number;
-  accuracy: number;
-  accuracyCI95: [number, number];
-  byType: Record<DecisionType, Bucket>;
-  bySignal: Record<string, Bucket>;
-  baselines: {
-    /** Always predict "reject" (matches any chosen that starts with a negation). */
-    alwaysReject: number;
-    /** Always predict the agent's proposed action (or "accept" when none). */
-    alwaysAccept: number;
-    /** Per decision type, predict the most frequent `chosen` seen in train. */
-    typePrior: number;
+  /** (a) accept/reject over verdict-kind decisions. */
+  verdict: {
+    accuracy: Rate;
+    /** Of actual rejects, how many were predicted reject. */
+    rejectRecall: Rate;
+    /** Of predicted rejects, how many were actual rejects. */
+    rejectPrecision: Rate;
+    byType: Record<DecisionType, Rate>;
+    baselines: { alwaysAccept: number; alwaysReject: number; typePrior: number };
+    highConfidence: { threshold: number; accuracy: Rate };
   };
-  highConfidence: { threshold: number; count: number; accuracy: number };
+  /** (b) intent match over actual rejects that have an `instead`. */
+  intent: {
+    /** 'same' among all such rejects. */
+    overall: Rate;
+    /** 'same' among those where the model also predicted reject. */
+    whenPredictedReject: Rate;
+    judgeErrors: number;
+  };
+  /** (c) multiple-choice decisions, exact option label. */
+  choice: { accuracy: Rate };
   errors: number;
   trainRange: { from: string; to: string } | null;
   testRange: { from: string; to: string } | null;
@@ -63,10 +78,11 @@ const TYPES: DecisionType[] = [
   "done_ness",
 ];
 
-const bucket = (total: number, correct: number): Bucket => ({
+export const rate = (hits: number, total: number): Rate => ({
   total,
-  correct,
-  accuracy: total ? correct / total : 0,
+  hits,
+  rate: total ? hits / total : 0,
+  ci95: wilson(hits, total),
 });
 
 /** Wilson score interval at 95%. */
@@ -109,23 +125,17 @@ function range(ds: Decision[]): { from: string; to: string } | null {
   return { from: ts[0]!.slice(0, 10), to: ts[ts.length - 1]!.slice(0, 10) };
 }
 
-function typePriors(train: Decision[]): Map<DecisionType, string> {
-  const counts = new Map<DecisionType, Map<string, { n: number; raw: string }>>();
+function typePriors(train: Decision[]): Map<DecisionType, "accept" | "reject"> {
+  const counts = new Map<DecisionType, { accept: number; reject: number }>();
   for (const d of train) {
-    if (!d.chosen) continue;
-    const m = counts.get(d.type) ?? new Map();
-    const k = normKey(d.chosen);
-    const e = m.get(k) ?? { n: 0, raw: d.chosen };
-    e.n++;
-    m.set(k, e);
-    counts.set(d.type, m);
+    const o = actualOutcome(d);
+    if (o.kind !== "verdict" || !d.signal) continue;
+    const c = counts.get(d.type) ?? { accept: 0, reject: 0 };
+    c[o.verdict]++;
+    counts.set(d.type, c);
   }
-  const out = new Map<DecisionType, string>();
-  for (const [type, m] of counts) {
-    let best: { n: number; raw: string } | undefined;
-    for (const e of m.values()) if (!best || e.n > best.n) best = e;
-    if (best) out.set(type, best.raw);
-  }
+  const out = new Map<DecisionType, "accept" | "reject">();
+  for (const [t, c] of counts) out.set(t, c.reject > c.accept ? "reject" : "accept");
   return out;
 }
 
@@ -136,16 +146,16 @@ export async function runBacktest(decisions: Decision[], deps: BacktestDeps): Pr
 
   const known = decisions.filter((d) => Number.isFinite(Date.parse(d.timestamp)));
   const train = known.filter((d) => Date.parse(d.timestamp) < cutoff);
-  const test = known.filter((d) => Date.parse(d.timestamp) >= cutoff && d.chosen);
+  const test = known.filter((d) => Date.parse(d.timestamp) >= cutoff && d.chosen && d.signal);
 
   const rules = await extractRules(train, deps.llm);
   const predictor = new SonnetPredictor(deps.llm, { rethrow: true });
+  const judge = (a: string, b: string) => judgeSameIntent(deps.llm, a, b);
 
   interface Result {
     d: Decision;
-    correct: boolean;
+    scored?: Scored;
     rawConfidence: number;
-    error: boolean;
   }
   const results: Result[] = new Array(test.length);
   let next = 0;
@@ -156,61 +166,85 @@ export async function runBacktest(decisions: Decision[], deps: BacktestDeps): Pr
       try {
         // Strip chosen/signal: the predictor only ever sees the question.
         const input = { type: d.type, context: d.context, options: d.options, proposed: d.proposed };
-        const p = await predictor.predict(input, buildEvidence(d, rules, train));
-        results[i] = {
-          d,
-          correct: choicesMatch(p.choice, d.chosen!),
-          rawConfidence: p.rawConfidence,
-          error: false,
-        };
+        const p = await predictor.predictDetailed(input, buildEvidence(d, rules, train));
+        results[i] = { d, scored: await scoreDecision(d, p, judge), rawConfidence: p.rawConfidence };
       } catch {
-        results[i] = { d, correct: false, rawConfidence: 0, error: true };
+        results[i] = { d, rawConfidence: 0 };
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, test.length) }, worker));
 
-  const total = results.length;
-  const correct = results.filter((r) => r.correct).length;
-  const errors = results.filter((r) => r.error).length;
+  const errors = results.filter((r) => !r.scored).length;
+  const vr = results.flatMap((r) => (r.scored?.kind === "verdict" ? [{ ...r, s: r.scored }] : []));
+  const cr = results.flatMap((r) => (r.scored?.kind === "choice" ? [r.scored] : []));
 
-  const typeAcc = {} as Record<DecisionType, Bucket>;
+  const verdictOk = (r: { s: Extract<Scored, { kind: "verdict" }> }): boolean => r.s.verdictCorrect;
+  const actualRejects = vr.filter((r) => r.s.actual === "reject");
+  const predictedRejects = vr.filter((r) => r.s.predicted === "reject");
+
+  const byType = {} as Record<DecisionType, Rate>;
   for (const t of TYPES) {
-    const rs = results.filter((r) => r.d.type === t);
-    typeAcc[t] = bucket(rs.length, rs.filter((r) => r.correct).length);
-  }
-  const bySignal: Record<string, Bucket> = {};
-  for (const sig of new Set(results.map((r) => r.d.signal ?? "unknown"))) {
-    const rs = results.filter((r) => (r.d.signal ?? "unknown") === sig);
-    bySignal[sig] = bucket(rs.length, rs.filter((r) => r.correct).length);
+    const rs = vr.filter((r) => r.d.type === t);
+    byType[t] = rate(rs.filter(verdictOk).length, rs.length);
   }
 
   const priors = typePriors(train);
-  const frac = (n: number): number => (total ? n / total : 0);
+  const vtotal = vr.length;
   const baselines = {
-    alwaysReject: frac(results.filter((r) => choicesMatch("reject", r.d.chosen!)).length),
-    alwaysAccept: frac(results.filter((r) => choicesMatch(r.d.proposed ?? "accept", r.d.chosen!)).length),
-    typePrior: frac(
-      results.filter((r) => {
-        const p = priors.get(r.d.type);
-        return p !== undefined && choicesMatch(p, r.d.chosen!);
-      }).length,
-    ),
+    alwaysAccept: vtotal ? vr.filter((r) => r.s.actual === "accept").length / vtotal : 0,
+    alwaysReject: vtotal ? actualRejects.length / vtotal : 0,
+    typePrior: vtotal
+      ? vr.filter((r) => (priors.get(r.d.type) ?? "accept") === r.s.actual).length / vtotal
+      : 0,
   };
 
-  const hi = results.filter((r) => r.rawConfidence >= HIGH_CONF);
-  const highConfidence = {
-    threshold: HIGH_CONF,
-    count: hi.length,
-    accuracy: hi.length ? hi.filter((r) => r.correct).length / hi.length : 0,
+  const hi = vr.filter((r) => r.rawConfidence >= HIGH_CONF);
+  const withIntent = vr.filter((r) => r.s.intent !== undefined);
+  const withIntentPredReject = withIntent.filter((r) => r.s.predicted === "reject");
+  const same = (rs: typeof vr): number => rs.filter((r) => r.s.intent === "same").length;
+
+  const accuracy = rate(vr.filter(verdictOk).length, vtotal);
+  const report: BacktestReport = {
+    trainCount: train.length,
+    testCount: test.length,
+    ruleCount: rules.length,
+    verdict: {
+      accuracy,
+      rejectRecall: rate(actualRejects.filter((r) => r.s.predicted === "reject").length, actualRejects.length),
+      rejectPrecision: rate(predictedRejects.filter((r) => r.s.actual === "reject").length, predictedRejects.length),
+      byType,
+      baselines,
+      highConfidence: {
+        threshold: HIGH_CONF,
+        accuracy: rate(hi.filter(verdictOk).length, hi.length),
+      },
+    },
+    intent: {
+      overall: rate(same(withIntent), withIntent.length),
+      whenPredictedReject: rate(same(withIntentPredReject), withIntentPredReject.length),
+      judgeErrors: withIntent.filter((r) => r.s.intent === "error").length,
+    },
+    choice: { accuracy: rate(cr.filter((c) => c.correct).length, cr.length) },
+    errors,
+    trainRange: range(train),
+    testRange: range(test),
+    caveats: [],
   };
 
-  const ci = wilson(correct, total);
-  const caveats: string[] = [];
-  if (total < 30) {
-    const half = Math.round(((ci[1] - ci[0]) / 2) * 100);
-    caveats.push(`Small sample (${total} test decisions): about ±${half} pp at 95% confidence (Wilson interval).`);
-  }
+  const caveats = report.caveats;
+  const small = (name: string, r: Rate): void => {
+    if (r.total > 0 && r.total < 30) {
+      const half = Math.round(((r.ci95[1] - r.ci95[0]) / 2) * 100);
+      caveats.push(`${name}: small sample (n=${r.total}), about +/-${half} pp at 95% confidence (Wilson interval).`);
+    }
+  };
+  small("Accept/reject accuracy", accuracy);
+  small("Reject recall", report.verdict.rejectRecall);
+  small("Reject precision", report.verdict.rejectPrecision);
+  small("Intent match (all rejects)", report.intent.overall);
+  small("Intent match (predicted reject)", report.intent.whenPredictedReject);
+  small("Multiple-choice accuracy", report.choice.accuracy);
   const trainSpanDays = train.length
     ? (Math.max(...train.map((d) => Date.parse(d.timestamp))) -
         Math.min(...train.map((d) => Date.parse(d.timestamp)))) /
@@ -222,31 +256,18 @@ export async function runBacktest(decisions: Decision[], deps: BacktestDeps): Pr
   if (train.length < 20) {
     caveats.push(`Only ${train.length} training decisions (< 20); few rules can be learned.`);
   }
-  if (errors > 0) caveats.push(`${errors} prediction(s) failed and were counted as incorrect.`);
-  caveats.push(
-    "Corrections are stored as free text; a predicted reject matches any negation-start sentence, so compare against the baselines.",
-  );
-
-  return {
-    trainCount: train.length,
-    testCount: test.length,
-    ruleCount: rules.length,
-    total,
-    correct,
-    accuracy: total ? correct / total : 0,
-    accuracyCI95: ci,
-    byType: typeAcc,
-    bySignal,
-    baselines,
-    highConfidence,
-    errors,
-    trainRange: range(train),
-    testRange: range(test),
-    caveats,
-  };
+  if (errors > 0) caveats.push(`${errors} prediction(s) failed and were excluded from every metric.`);
+  if (report.intent.judgeErrors > 0) {
+    caveats.push(`${report.intent.judgeErrors} intent judgment(s) failed and were counted as not matching.`);
+  }
+  caveats.push("Rejects are the rare class: compare accuracy with always-accept and read recall/precision.");
+  caveats.push("Intent match is judged by a model (Haiku) and is approximate.");
+  return report;
 }
 
 const pct = (x: number): string => `${(x * 100).toFixed(1)}%`;
+const fmt = (r: Rate): string =>
+  r.total ? `${r.hits}/${r.total} = ${pct(r.rate)} (95% CI ${pct(r.ci95[0])} to ${pct(r.ci95[1])})` : "n/a (no cases)";
 
 export function formatReport(r: BacktestReport): string {
   const L: string[] = [];
@@ -254,30 +275,29 @@ export function formatReport(r: BacktestReport): string {
   L.push(`  Train: ${r.trainCount} decisions${r.trainRange ? ` (${r.trainRange.from} to ${r.trainRange.to})` : ""}, ${r.ruleCount} rules`);
   L.push(`  Test:  ${r.testCount} decisions${r.testRange ? ` (${r.testRange.from} to ${r.testRange.to})` : ""}`);
   L.push("");
-  L.push(
-    `Predicted correctly: ${r.correct}/${r.total} = ${pct(r.accuracy)} (95% CI ${pct(r.accuracyCI95[0])} to ${pct(r.accuracyCI95[1])})`,
-  );
-  if (r.highConfidence.count > 0) {
-    L.push(
-      `  At raw confidence >= ${r.highConfidence.threshold}: ${r.highConfidence.count} predictions, ${pct(r.highConfidence.accuracy)} correct`,
-    );
+  L.push("Accept vs reject of the agent's proposed action:");
+  L.push(`  Accuracy:         ${fmt(r.verdict.accuracy)}`);
+  L.push(`  Reject recall:    ${fmt(r.verdict.rejectRecall)}`);
+  L.push(`  Reject precision: ${fmt(r.verdict.rejectPrecision)}`);
+  if (r.verdict.highConfidence.accuracy.total > 0) {
+    L.push(`  At raw confidence >= ${r.verdict.highConfidence.threshold}: ${fmt(r.verdict.highConfidence.accuracy)}`);
+  }
+  L.push("  Baselines (same test set):");
+  L.push(`    personify       ${pct(r.verdict.accuracy.rate)}`);
+  L.push(`    always accept   ${pct(r.verdict.baselines.alwaysAccept)}`);
+  L.push(`    always reject   ${pct(r.verdict.baselines.alwaysReject)}`);
+  L.push(`    type prior      ${pct(r.verdict.baselines.typePrior)}`);
+  L.push("  By decision type (accuracy):");
+  for (const [t, b] of Object.entries(r.verdict.byType)) {
+    if (b.total) L.push(`    ${t.padEnd(16)} ${String(b.hits).padStart(4)}/${String(b.total).padEnd(4)} ${pct(b.rate)}`);
   }
   L.push("");
-  L.push("By decision type:");
-  for (const [t, b] of Object.entries(r.byType)) {
-    if (b.total) L.push(`  ${t.padEnd(16)} ${String(b.correct).padStart(4)}/${String(b.total).padEnd(4)} ${pct(b.accuracy)}`);
-  }
+  L.push("What the user wanted instead (actual rejects with a known alternative, judged by Haiku):");
+  L.push(`  Same intent, all such rejects:        ${fmt(r.intent.overall)}`);
+  L.push(`  Same intent, when predicted reject:   ${fmt(r.intent.whenPredictedReject)}`);
   L.push("");
-  L.push("By signal:");
-  for (const [s, b] of Object.entries(r.bySignal)) {
-    L.push(`  ${s.padEnd(16)} ${String(b.correct).padStart(4)}/${String(b.total).padEnd(4)} ${pct(b.accuracy)}`);
-  }
-  L.push("");
-  L.push("Baselines (same test set):");
-  L.push(`  personify          ${pct(r.accuracy)}`);
-  L.push(`  always reject      ${pct(r.baselines.alwaysReject)}`);
-  L.push(`  always accept      ${pct(r.baselines.alwaysAccept)}`);
-  L.push(`  type prior         ${pct(r.baselines.typePrior)}`);
+  L.push("Multiple-choice questions (exact option):");
+  L.push(`  Accuracy: ${fmt(r.choice.accuracy)}`);
   if (r.caveats.length) {
     L.push("");
     L.push("Caveats:");

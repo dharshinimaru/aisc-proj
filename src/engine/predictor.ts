@@ -1,35 +1,32 @@
 /**
- * SonnetPredictor: given a decision + evidence, predict what the user would choose.
+ * SonnetPredictor: given a decision + evidence, predict accept/reject (and, for rejects, what
+ * the user wanted instead), or the chosen option for multiple-choice questions.
  *
- * Output-space convention (must match how src/ingest/decisions.ts fills `chosen`):
- *  - options non-empty: `choice` is exactly one of the options (the user's pick is stored as
- *    the matching option label; yes/ok answers are stored as `proposed`).
- *  - options empty, proposed exists: the model answers "accept" or "reject". We map that to the
- *    stored vocabulary: accept -> the proposed text (decisions.ts stores yes/ok as `proposed`),
- *    reject -> "no" (decisions.ts stores a bare no as "no"; corrections are stored as the
- *    user's redacted sentence, which choicesMatch treats as a match for "no" when it starts
- *    with a negation).
- *  - neither: `choice` is a short free-text answer.
- * Never throws: any failure returns a rawConfidence 0 fallback.
+ * predictDetailed returns {verdict, instead?, choice, rawConfidence, ruleIds, rationale?}.
+ * `choice` is kept in the stored vocabulary for the Predictor contract:
+ *  - options >= 2: exactly one of the options; verdict = accept iff choice equals `proposed`.
+ *  - otherwise: accept -> `proposed` (or "accept"), reject -> `instead` (or "reject").
+ * Never throws (unless opts.rethrow): any failure returns a rawConfidence 0 fallback that
+ * predicts accept (accepts dominate real histories).
  */
 import type { Decision, Prediction } from "../shared/schema.js";
 import type { Evidence, Predictor } from "../shared/contracts.js";
 import { redactSummary } from "../ingest/decisions.js";
 import { MODELS, parseJsonLoose, type LlmClient } from "./llm.js";
+import { actualOutcome, type Verdict } from "./verdict.js";
 
 type PredictInput = Pick<Decision, "type" | "context" | "options" | "proposed">;
 
-const SYSTEM = `You predict what a specific developer would choose when their coding agent asks a question or proposes an action. You are given their standing rules and similar past decisions. Rules are strong evidence; weak rules are tentative.
-Return ONLY a JSON object: {"choice": string, "confidence": number 0..1, "ruleIds": string[], "rationale": string under 160 chars}.
-- If options are listed, "choice" must be exactly one of them.
-- If there are no options but the agent proposed something, "choice" must be "accept" or "reject".
-- Otherwise "choice" is a short answer.
-"confidence" is your honest probability that the developer would make this choice. Use low confidence when evidence is thin or conflicting. "ruleIds" lists the rule ids you relied on.`;
+export type DetailedPrediction = Omit<Prediction, "confidence"> & { verdict: Verdict; instead?: string };
 
-const sha = (s: string): string => s.toLowerCase().trim();
+const SYSTEM = `You predict what a specific developer would do when their coding agent asks a question or proposes an action. You are given their standing rules and similar past decisions (each with the developer's verdict: accept or reject, and for rejects what they wanted instead). Most proposals are accepted; reject only when the evidence supports it. Rules are strong evidence; weak rules are tentative.
+Return ONLY a JSON object: {"verdict": "accept" | "reject", "instead": string (max 80 chars, only when verdict is reject: what the developer would want instead), "choice": string (only when options has 2+ entries: must be exactly one of them), "confidence": number 0..1, "ruleIds": string[], "rationale": string under 160 chars}.
+"confidence" is your honest probability that the verdict (or choice) is right. Use low confidence when evidence is thin or conflicting. "ruleIds" lists the rule ids you relied on.`;
 
-function fallback(d: PredictInput): Omit<Prediction, "confidence"> {
-  return { choice: d.proposed ?? d.options[0] ?? "unknown", rawConfidence: 0, ruleIds: [] };
+export const norm = (s: string): string => s.toLowerCase().trim();
+
+function fallback(d: PredictInput): DetailedPrediction {
+  return { choice: d.proposed ?? d.options[0] ?? "unknown", rawConfidence: 0, ruleIds: [], verdict: "accept" };
 }
 
 function buildPrompt(d: PredictInput, evidence: Evidence): string {
@@ -39,12 +36,17 @@ function buildPrompt(d: PredictInput, evidence: Evidence): string {
     options: d.options,
     proposed: d.proposed,
     rules: evidence.rules.map((r) => ({ id: r.id, text: r.text, strength: r.strength })),
-    similarPastDecisions: evidence.similar.slice(0, 5).map((s) => ({
-      type: s.type,
-      options: s.options,
-      proposed: s.proposed,
-      chosen: s.chosen,
-    })),
+    similarPastDecisions: evidence.similar.slice(0, 5).map((s) => {
+      const o = actualOutcome(s);
+      return {
+        type: s.type,
+        options: s.options,
+        proposed: s.proposed,
+        ...(o.kind === "choice"
+          ? { chosen: o.chosen }
+          : { verdict: o.verdict, ...(o.instead ? { instead: o.instead } : {}) }),
+      };
+    }),
   };
   return JSON.stringify(payload);
 }
@@ -57,6 +59,11 @@ export class SonnetPredictor implements Predictor {
   ) {}
 
   async predict(decision: PredictInput, evidence: Evidence): Promise<Omit<Prediction, "confidence">> {
+    const { verdict: _v, instead: _i, ...rest } = await this.predictDetailed(decision, evidence);
+    return rest;
+  }
+
+  async predictDetailed(decision: PredictInput, evidence: Evidence): Promise<DetailedPrediction> {
     try {
       const text = await this.llm.complete({
         model: MODELS.sonnet,
@@ -67,10 +74,26 @@ export class SonnetPredictor implements Predictor {
       const parsed = parseJsonLoose(text);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return fallback(decision);
       const p = parsed as Record<string, unknown>;
-      if (typeof p.choice !== "string" || !p.choice.trim()) return fallback(decision);
 
-      const choice = this.resolveChoice(p.choice, decision);
-      if (choice === undefined) return fallback(decision);
+      let verdict: Verdict;
+      let instead: string | undefined;
+      let choice: string;
+      if (decision.options.length >= 2) {
+        const raw = typeof p.choice === "string" ? p.choice.trim() : "";
+        const opt =
+          decision.options.find((o) => norm(o) === norm(raw)) ??
+          (raw ? decision.options.find((o) => choicesMatch(raw, o)) : undefined);
+        if (!opt) return fallback(decision); // not one of the options: no confidence in it
+        choice = opt;
+        verdict = decision.proposed !== undefined && norm(choice) === norm(decision.proposed) ? "accept" : "reject";
+      } else {
+        if (p.verdict !== "accept" && p.verdict !== "reject") return fallback(decision);
+        verdict = p.verdict;
+        if (verdict === "reject" && typeof p.instead === "string" && p.instead.trim()) {
+          instead = redactSummary(p.instead, 80);
+        }
+        choice = verdict === "accept" ? (decision.proposed ?? "accept") : (instead ?? "reject");
+      }
 
       const conf = typeof p.confidence === "number" && Number.isFinite(p.confidence) ? p.confidence : 0;
       const known = new Set(evidence.rules.map((r) => r.id));
@@ -83,32 +106,17 @@ export class SonnetPredictor implements Predictor {
         rawConfidence: Math.min(1, Math.max(0, conf)),
         ruleIds,
         ...(rationale ? { rationale } : {}),
+        verdict,
+        ...(instead ? { instead } : {}),
       };
     } catch (err) {
       if (this.opts.rethrow) throw err;
       return fallback(decision);
     }
   }
-
-  private resolveChoice(raw: string, d: PredictInput): string | undefined {
-    const c = raw.trim();
-    if (d.options.length > 0) {
-      const exact = d.options.find((o) => sha(o) === sha(c));
-      if (exact) return exact;
-      const loose = d.options.find((o) => choicesMatch(c, o));
-      return loose; // not one of the options: unusable
-    }
-    if (d.proposed) {
-      const n = normalize(c);
-      if (/^(accept|yes|ok|okay|proceed|approve)$/.test(n)) return d.proposed;
-      if (/^(reject|no|deny|decline)$/.test(n)) return "no";
-      return undefined;
-    }
-    return redactSummary(c, 80);
-  }
 }
 
-// ─── Matching (used by the backtest) ──────────────────────────────────
+// ─── Matching (multiple-choice scoring) ──────────────────────────────────
 
 function normalize(s: string): string {
   return s
@@ -120,14 +128,12 @@ function normalize(s: string): string {
 }
 
 const AFFIRM = new Set(["yes", "ok", "okay", "accept", "proceed", "y", "yeah", "sure"]);
-const NEGATE_START = /^(no|nope|n|dont|do not|stop|wait|reject|revert|undo|wrong)\b/;
 
 /**
  * Does a predicted choice match what the user actually chose? Normalized (lowercase, trimmed,
  * punctuation stripped). Matches when equal, when one contains the other (both >= 3 chars),
- * when both are affirmations (yes/ok/accept/proceed), or when the prediction is a rejection
- * ("no"/"reject") and the chosen text starts with a negation (corrections are stored as the
- * user's sentence). Does not assume anything about the decision's `proposed` text.
+ * when both are affirmations (yes/ok/accept/proceed). Used only for multiple-choice (option
+ * label) scoring; accept/reject is scored structurally via verdict.ts.
  */
 export function choicesMatch(predicted: string, chosen: string): boolean {
   const a = normalize(predicted);
@@ -135,8 +141,6 @@ export function choicesMatch(predicted: string, chosen: string): boolean {
   if (!a || !b) return false;
   if (a === b) return true;
   if (AFFIRM.has(a) && AFFIRM.has(b)) return true;
-  if ((a === "no" || a === "reject") && NEGATE_START.test(b)) return true;
-  if ((b === "no" || b === "reject") && NEGATE_START.test(a)) return true;
   if (a.length >= 3 && b.length >= 3 && (a.includes(b) || b.includes(a))) return true;
   return false;
 }

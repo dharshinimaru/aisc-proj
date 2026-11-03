@@ -70,69 +70,105 @@ describe("SonnetPredictor: choice must be one of the options", () => {
     expect(out.choice).toBe("in-memory cache");
   });
 
-  it("treats a choice that is not one of the options as unusable (fallback)", async () => {
+  it("a choice that is not one of the options returns the zero-confidence fallback", async () => {
     const p = new SonnetPredictor(reply({ choice: "postgres", confidence: 0.95, ruleIds: ["rule-1"] }));
-    const out = await p.predict(baseInput(), evidence());
-    expect(out).toEqual({ choice: "redis", rawConfidence: 0, ruleIds: [] });
+    const out = await p.predictDetailed(baseInput(), evidence());
+    expect(out.choice).toBe("redis");
+    expect(out.verdict).toBe("accept"); // fallback verdict
+    expect(out.rawConfidence).toBe(0);
+    expect(out.ruleIds).toEqual([]);
   });
 
-  it("fallback choice is the proposed text when there is one", async () => {
+  it("when the choice is not an option, the proposed text is the fallback choice at zero confidence", async () => {
     const p = new SonnetPredictor(reply({ choice: "postgres", confidence: 0.95 }));
-    const out = await p.predict(baseInput({ proposed: "in-memory cache" }), evidence());
-    expect(out).toEqual({ choice: "in-memory cache", rawConfidence: 0, ruleIds: [] });
+    const out = await p.predictDetailed(baseInput({ proposed: "in-memory cache" }), evidence());
+    expect(out.choice).toBe("in-memory cache");
+    expect(out.verdict).toBe("accept");
+    expect(out.rawConfidence).toBe(0);
+  });
+
+  it("verdict is accept iff the chosen option equals the proposed text (case-insensitive)", async () => {
+    const same = new SonnetPredictor(reply({ choice: "REDIS", confidence: 0.8 }));
+    expect((await same.predictDetailed(baseInput({ proposed: "redis" }), evidence())).verdict).toBe("accept");
+    const other = new SonnetPredictor(reply({ choice: "in-memory cache", confidence: 0.8 }));
+    expect((await other.predictDetailed(baseInput({ proposed: "redis" }), evidence())).verdict).toBe("reject");
   });
 });
 
-describe("SonnetPredictor: accept/reject mapping with no options", () => {
+describe("SonnetPredictor: accept/reject verdict with no options", () => {
   const acceptInput = () => baseInput({ options: [], proposed: "npm install zod" });
 
-  it("maps accept to the proposed text", async () => {
-    const p = new SonnetPredictor(reply({ choice: "accept", confidence: 0.9, ruleIds: [] }));
+  it("verdict accept maps the choice to the proposed text", async () => {
+    const p = new SonnetPredictor(reply({ verdict: "accept", confidence: 0.9, ruleIds: [] }));
     const out = await p.predict(acceptInput(), evidence());
     expect(out.choice).toBe("npm install zod");
     expect(out.rawConfidence).toBe(0.9);
   });
 
-  it("maps reject to 'no'", async () => {
-    const p = new SonnetPredictor(reply({ choice: "reject", confidence: 0.7, ruleIds: [] }));
+  it("verdict reject without an instead maps the choice to 'reject' and has no instead", async () => {
+    const p = new SonnetPredictor(reply({ verdict: "reject", confidence: 0.7, ruleIds: [] }));
+    const out = await p.predictDetailed(acceptInput(), evidence());
+    expect(out.verdict).toBe("reject");
+    expect(out.choice).toBe("reject");
+    expect("instead" in out).toBe(false);
+  });
+
+  it("verdict reject with an instead uses the instead text as the choice", async () => {
+    const p = new SonnetPredictor(reply({ verdict: "reject", instead: "use redis", confidence: 0.7 }));
+    const out = await p.predictDetailed(acceptInput(), evidence());
+    expect(out.verdict).toBe("reject");
+    expect(out.instead).toBe("use redis");
+    expect(out.choice).toBe("use redis");
+  });
+
+  it("verdict must be exactly 'accept' or 'reject': a different case falls back", async () => {
+    const p = new SonnetPredictor(reply({ verdict: "Accept", confidence: 0.9 }));
     const out = await p.predict(acceptInput(), evidence());
-    expect(out.choice).toBe("no");
+    expect(out).toEqual({ choice: "npm install zod", rawConfidence: 0, ruleIds: [] });
   });
 
-  it("accepts synonyms like yes and ok, with trailing punctuation", async () => {
-    const yes = new SonnetPredictor(reply({ choice: "Yes.", confidence: 0.5 }));
-    expect((await yes.predict(acceptInput(), evidence())).choice).toBe("npm install zod");
-    const ok = new SonnetPredictor(reply({ choice: "ok", confidence: 0.5 }));
-    expect((await ok.predict(acceptInput(), evidence())).choice).toBe("npm install zod");
-    const deny = new SonnetPredictor(reply({ choice: "deny", confidence: 0.5 }));
-    expect((await deny.predict(acceptInput(), evidence())).choice).toBe("no");
-  });
-
-  it("an answer that is neither accept nor reject falls back", async () => {
-    const p = new SonnetPredictor(reply({ choice: "maybe later", confidence: 0.9 }));
+  it("a choice field with a synonym (yes/accept) is no longer read as a verdict and falls back", async () => {
+    const p = new SonnetPredictor(reply({ choice: "accept", confidence: 0.9 }));
     const out = await p.predict(acceptInput(), evidence());
     expect(out).toEqual({ choice: "npm install zod", rawConfidence: 0, ruleIds: [] });
   });
 });
 
-describe("SonnetPredictor: free-text answers", () => {
-  it("with no options and no proposed, returns the short free-text answer", async () => {
-    const p = new SonnetPredictor(reply({ choice: "use vitest", confidence: 0.4 }));
-    const out = await p.predict(baseInput({ options: [], proposed: undefined }), evidence());
+describe("SonnetPredictor: instead text (no options)", () => {
+  it("with no options and no proposed, a reject's instead is the free-text choice", async () => {
+    const p = new SonnetPredictor(reply({ verdict: "reject", instead: "use vitest", confidence: 0.4 }));
+    const out = await p.predictDetailed(baseInput({ options: [], proposed: undefined }), evidence());
     expect(out.choice).toBe("use vitest");
+    expect(out.instead).toBe("use vitest");
   });
 
-  it("truncates a long free-text answer to 80 characters", async () => {
-    const p = new SonnetPredictor(reply({ choice: "word ".repeat(60), confidence: 0.4 }));
-    const out = await p.predict(baseInput({ options: [], proposed: undefined }), evidence());
-    expect(out.choice.length).toBeLessThanOrEqual(80);
-    expect(out.choice.endsWith("…")).toBe(true);
+  it("truncates a long instead to 80 characters", async () => {
+    const p = new SonnetPredictor(reply({ verdict: "reject", instead: "word ".repeat(60), confidence: 0.4 }));
+    const out = await p.predictDetailed(baseInput({ options: [], proposed: undefined }), evidence());
+    expect(out.instead!.length).toBeLessThanOrEqual(80);
+    expect(out.instead!.endsWith("…")).toBe(true);
+    expect(out.choice).toBe(out.instead);
   });
 
-  it("an empty choice falls back", async () => {
-    const p = new SonnetPredictor(reply({ choice: "   ", confidence: 0.9 }));
-    const out = await p.predict(baseInput({ options: [], proposed: undefined }), evidence());
-    expect(out).toEqual({ choice: "unknown", rawConfidence: 0, ruleIds: [] });
+  it("a whitespace-only instead is dropped and the choice becomes 'reject'", async () => {
+    const p = new SonnetPredictor(reply({ verdict: "reject", instead: "   ", confidence: 0.9 }));
+    const out = await p.predictDetailed(baseInput({ options: [], proposed: undefined }), evidence());
+    expect(out.verdict).toBe("reject");
+    expect("instead" in out).toBe(false);
+    expect(out.choice).toBe("reject");
+  });
+
+  it("a non-string instead is dropped", async () => {
+    const p = new SonnetPredictor(reply({ verdict: "reject", instead: 42, confidence: 0.9 }));
+    const out = await p.predictDetailed(baseInput({ options: [], proposed: undefined }), evidence());
+    expect("instead" in out).toBe(false);
+  });
+
+  it("an accept with no proposed text uses 'accept' as the choice", async () => {
+    const p = new SonnetPredictor(reply({ verdict: "accept", confidence: 0.9 }));
+    const out = await p.predictDetailed(baseInput({ options: [], proposed: undefined }), evidence());
+    expect(out.verdict).toBe("accept");
+    expect(out.choice).toBe("accept");
   });
 });
 
@@ -183,6 +219,13 @@ describe("SonnetPredictor: confidence, rule ids, rationale", () => {
     const empty = new SonnetPredictor(reply({ choice: "redis", confidence: 0.8, rationale: "" }));
     expect("rationale" in (await empty.predict(baseInput(), evidence()))).toBe(false);
   });
+
+  it("predict() strips verdict and instead from the output", async () => {
+    const p = new SonnetPredictor(reply({ verdict: "reject", instead: "use redis", confidence: 0.7 }));
+    const out = await p.predict(baseInput({ options: [], proposed: "npm i zod" }), evidence());
+    expect("verdict" in out).toBe(false);
+    expect("instead" in out).toBe(false);
+  });
 });
 
 describe("SonnetPredictor: fallback on bad or failing LLM", () => {
@@ -198,9 +241,22 @@ describe("SonnetPredictor: fallback on bad or failing LLM", () => {
     expect(await p.predict(baseInput(), evidence())).toEqual(fallbackOut);
   });
 
-  it("a missing choice returns the fallback", async () => {
+  it("a missing choice on a multiple-choice question returns the zero-confidence fallback", async () => {
     const p = new SonnetPredictor(reply({ confidence: 0.9, ruleIds: ["rule-1"] }));
-    expect(await p.predict(baseInput(), evidence())).toEqual(fallbackOut);
+    expect(await p.predict(baseInput(), evidence())).toEqual({
+      choice: "redis",
+      rawConfidence: 0,
+      ruleIds: [],
+    });
+  });
+
+  it("a yes/no question with no verdict field returns the fallback", async () => {
+    const p = new SonnetPredictor(reply({ confidence: 0.9 }));
+    expect(await p.predict(baseInput({ options: [], proposed: "npm i zod" }), evidence())).toEqual({
+      choice: "npm i zod",
+      rawConfidence: 0,
+      ruleIds: [],
+    });
   });
 
   it("an LLM that throws returns the fallback instead of rejecting", async () => {
@@ -245,6 +301,27 @@ describe("SonnetPredictor: prompt contents", () => {
     }
   });
 
+  it("sends verdict and instead (not chosen) for reject-kind similar decisions", async () => {
+    const llm = reply({ verdict: "accept", confidence: 0.8 });
+    const p = new SonnetPredictor(llm);
+    await p.predict(
+      baseInput({ options: [], proposed: "npm i zod" }),
+      evidence({
+        similar: [pastDecision(0, { options: [], proposed: "npm i left-pad", chosen: "dont add deps", signal: "correction" })],
+      }),
+    );
+    const payload = JSON.parse((llm.complete.mock.calls[0]![0] as CompleteArgs).user) as {
+      similarPastDecisions: Array<Record<string, unknown>>;
+    };
+    expect(payload.similarPastDecisions[0]).toEqual({
+      type: "library_choice",
+      options: [],
+      proposed: "npm i left-pad",
+      verdict: "reject",
+      instead: "dont add deps",
+    });
+  });
+
   it("does not leak decision ids, timestamps, or user ids into the prompt", async () => {
     const llm = reply({ choice: "redis", confidence: 0.8 });
     const p = new SonnetPredictor(llm);
@@ -282,19 +359,8 @@ describe("choicesMatch", () => {
     expect(choicesMatch("y", "yeah")).toBe(true);
   });
 
-  it("matches a predicted 'no' or 'reject' against a negation-start sentence", () => {
-    expect(choicesMatch("no", "No, use redis instead")).toBe(true);
-    expect(choicesMatch("reject", "Nope, not that")).toBe(true);
-    expect(choicesMatch("no", "stop, revert that")).toBe(true);
-    expect(choicesMatch("no", "wait, undo the install")).toBe(true);
-    expect(choicesMatch("reject", "revert")).toBe(true);
-    expect(choicesMatch("Stop using lodash", "no")).toBe(true);
-  });
-
-  // Known-failing candidate: normalize() turns "don't" into "don t", which NEGATE_START's "dont"
-  // alternative cannot match, even though decisions.ts treats "don't" as a correction start.
-  it("matches a predicted 'no' against a sentence starting with \"don't\"", () => {
-    expect(choicesMatch("no", "Don't use redis")).toBe(true);
+  it("does not match a predicted 'no' against a negation-led sentence (negation matching was removed)", () => {
+    expect(choicesMatch("no", "No, use redis")).toBe(false);
   });
 
   it("does not treat words that merely start with a negation as negations", () => {
