@@ -408,4 +408,69 @@ describe('redact: performance', () => {
     expect(text).toBe(big);
     expect(elapsed).toBeLessThan(2000);
   });
+
+  const timed = (name: string, input: string) =>
+    it(`adversarial: ${name} stays fast`, () => {
+      const start = performance.now();
+      redact(input);
+      expect(performance.now() - start).toBeLessThan(500);
+    });
+  timed('repeated BEGIN without END', '-----BEGIN PRIVATE KEY-----'.repeat(20000));
+  timed('repeated BEGIN PGP without END', '-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc '.repeat(12000));
+  timed('repeated password=', 'password='.repeat(55000));
+  timed('long runs of a@', 'a@'.repeat(250000));
+  timed('long digit run', '1'.repeat(500000));
+  timed('repeated colons', ':'.repeat(500000));
+  timed('repeated hex-colon groups', 'ab:'.repeat(170000));
+  timed('repeated END markers', '-----END PRIVATE KEY-----'.repeat(20000));
+});
+
+describe('redact: PGP, vendor tokens, widened names', () => {
+  const pgp = [
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----',
+    'lQdGBF4xYzABEADexampleexampleexampleexample1234567890abcdefghij',
+    'ZXhhbXBsZWV4YW1wbGVleGFtcGxlZXhhbXBsZQ==',
+    '-----END PGP PRIVATE KEY BLOCK-----',
+  ].join('\n');
+  it('redacts a complete PGP private key block', () => {
+    const { text } = redact(`before\n${pgp}\nafter`);
+    expect(text).toBe('before\n[REDACTED:private_key]\nafter');
+  });
+  it('redacts a truncated PGP block', () => {
+    const { text } = redact(pgp.split('\n').slice(0, 3).join('\n'));
+    expect(text).not.toContain('lQdGBF4x');
+    expect(text).toContain('[REDACTED:private_key]');
+  });
+  it('redacts a large complete PEM block and several in one string', () => {
+    const body = 'QUJD'.repeat(2000);
+    const blk = `-----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----`;
+    const { text, counts } = redact(`${blk}\nmid\n${blk}`);
+    expect(text).toBe('[REDACTED:private_key]\nmid\n[REDACTED:private_key]');
+    expect(counts.private_key).toBe(2);
+  });
+  it('keeps public key blocks', () => {
+    const s = '-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----';
+    expect(redact(s).text).toBe(s);
+  });
+
+  it.each([
+    ['glpat', 'token glpat-AbCdEfGhIjKlMnOpQrSt1234', 'glpat-AbCd'],
+    ['npm', `publish with npm_${'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6'}`, 'npm_aB3d'],
+    ['hf', `hf_${'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0'}`, 'hf_aB3d'],
+    ['passphrase', 'passphrase=correct-horse-battery', 'correct-horse'],
+    ['pwd with digit', 'pwd=hunter2x', 'hunter2x'],
+    ['private_key', 'private_key = "abcd1234efgh"', 'abcd1234efgh'],
+    ['access_key', 'access_key: AbC123xyz987', 'AbC123xyz987'],
+    ['auth_token', 'auth_token=Zk39dj20sl', 'Zk39dj20sl'],
+    ['authorization_header', 'authorization_header: "tok123456"', 'tok123456'],
+  ])('redacts %s', (_n, input, secret) => {
+    expect(redact(input).text).not.toContain(secret);
+  });
+
+  it.each(['pwd: /home/x', 'cd $(pwd)', 'hf_short', 'npm_install', 'auth: true', 'credentials: include'])(
+    'keeps %s',
+    (input) => {
+      expect(redact(input).text).toBe(input);
+    },
+  );
 });

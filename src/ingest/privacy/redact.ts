@@ -85,7 +85,11 @@ function assignmentReplace(
   sq: string | undefined,
   bare: string | undefined,
 ): string | null {
-  const type = /pass/i.test(head) ? 'password' : 'token';
+  const type = /pass|pwd/i.test(head) ? 'password' : 'token';
+  // `pwd` is also the working-directory command; require a digit in the value.
+  if (/pwd/i.test(head)) {
+    if (!/\d/.test(dq ?? sq ?? bare ?? '')) return null;
+  }
   const op = head.trimEnd().endsWith('=') ? '=' : ':';
   if (dq !== undefined || sq !== undefined) {
     const v = (dq ?? sq) as string;
@@ -101,17 +105,68 @@ function assignmentReplace(
 
 const B64 = 'A-Za-z0-9+/=';
 
-const RULES: Rule[] = [
-  // PEM private key blocks (multi-line); then truncated blocks with no END line.
-  {
-    type: 'private_key',
-    re: /-----BEGIN [A-Z0-9 ]{0,30}PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]{0,30}PRIVATE KEY-----/g,
-  },
-  {
-    type: 'private_key',
-    re: new RegExp(`-----BEGIN [A-Z0-9 ]{0,30}PRIVATE KEY-----[${B64}\\s]{20,}`, 'g'),
-  },
+const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]{0,30}PRIVATE KEY(?: BLOCK)?-----/y;
+const PEM_END = /-----END [A-Z0-9 ]{0,30}PRIVATE KEY(?: BLOCK)?-----/g;
+const PEM_BODY_RE = new RegExp(`[${B64}\\s]{20,${10000}}`, 'y');
+const PEM_MAX_BLOCK = 16384;
 
+/**
+ * PEM / PGP private key blocks. Hand-rolled scan so cost stays linear even for
+ * adversarial input (many BEGIN markers, no END): the END search position is
+ * cached and only moves forward. Complete blocks (<= PEM_MAX_BLOCK) are
+ * redacted whole; otherwise header plus a bounded base64 run (truncated block).
+ */
+function redactPem(input: string): { text: string; count: number } {
+  const marker = '-----BEGIN ';
+  let idx = input.indexOf(marker);
+  if (idx === -1) return { text: input, count: 0 };
+  const out: string[] = [];
+  let last = 0;
+  let count = 0;
+  let endAt = -1; // cached start of next END match
+  let endLen = 0;
+  let endScanned = 0; // position the cache is valid from
+  while (idx !== -1) {
+    PEM_BEGIN.lastIndex = idx;
+    const h = PEM_BEGIN.exec(input);
+    if (!h) {
+      idx = input.indexOf(marker, idx + 1);
+      continue;
+    }
+    const hEnd = idx + h[0].length;
+    if (endAt !== -1 && endAt < hEnd) endAt = -1;
+    if (endAt === -1 && endScanned !== Infinity) {
+      PEM_END.lastIndex = hEnd;
+      const e = PEM_END.exec(input);
+      if (e) {
+        endAt = e.index;
+        endLen = e[0].length;
+      } else {
+        endScanned = Infinity; // no END anywhere after this point
+      }
+    }
+    let stop = -1;
+    if (endAt !== -1 && endAt + endLen - idx <= PEM_MAX_BLOCK) {
+      stop = endAt + endLen;
+    } else {
+      PEM_BODY_RE.lastIndex = hEnd;
+      const b = PEM_BODY_RE.exec(input);
+      if (b) stop = hEnd + b[0].length;
+    }
+    if (stop === -1) {
+      idx = input.indexOf(marker, hEnd);
+      continue;
+    }
+    out.push(input.slice(last, idx), ph('private_key'));
+    last = stop;
+    count++;
+    idx = input.indexOf(marker, stop);
+  }
+  out.push(input.slice(last));
+  return { text: out.join(''), count };
+}
+
+const RULES: Rule[] = [
   // scheme://user:pass@host -> keep scheme and host
   {
     type: 'url_credentials',
@@ -131,6 +186,9 @@ const RULES: Rule[] = [
   { type: 'token', re: /(?<![A-Za-z0-9])[spr]k_(?:live|test)_[A-Za-z0-9]{10,}/g },
   { type: 'token', re: /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{30,}/g },
   { type: 'token', re: /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{30,}/g },
+  { type: 'token', re: /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/g },
+  { type: 'token', re: /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36,}/g },
+  { type: 'token', re: /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/g },
   { type: 'token', re: /(?<![A-Za-z0-9])xox[abeprs]-[A-Za-z0-9-]{10,}/g },
   { type: 'token', re: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g },
 
@@ -157,7 +215,7 @@ const RULES: Rule[] = [
   // Generic NAME=value / NAME: value (value only is redacted)
   {
     type: 'password', // refined per-match (password|token)
-    re: /((?:password|passwd|secret|token|api[_-]?key|apikey)(?:[_-]?(?:key|secret|value|id|hash|string))?\\*["']?[ \t]*[=:][ \t]*)(?:\\?"([^"\\\n]{3,300})\\?"|'([^'\n]{3,300})'|([^\s"',;)}\]]{4,300}))/gi,
+    re: /((?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|apikey|private[_-]?key|access[_-]?key|auth(?:orization)?[_-]?(?:header|token))(?:[_-]?(?:key|secret|value|id|hash|string))?\\*["']?[ \t]*[=:][ \t]*)(?:\\?"([^"\\\n]{3,300})\\?"|'([^'\n]{3,300})'|([^\s"',;)}\]]{4,300}))/gi,
     replace: assignmentReplace as Replacer,
   },
 
@@ -196,7 +254,9 @@ const RULES: Rule[] = [
 
 export function redact(input: string): RedactionResult {
   const counts: Record<string, number> = {};
-  let text = input;
+  const pem = redactPem(input);
+  let text = pem.text;
+  if (pem.count > 0) counts.private_key = pem.count;
   for (const rule of RULES) {
     text = text.replace(rule.re, (...args: any[]) => {
       const m = args[0] as string;
