@@ -1,0 +1,269 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  parseTranscriptText,
+  parseTranscriptFile,
+  findTranscriptFiles,
+} from "../src/ingest/claudeTranscripts.js";
+
+const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/transcripts/", import.meta.url));
+const fixture = (name: string): string => join(FIXTURE_DIR, name);
+
+const SESSION_ID = "sess-alpha-0001";
+const CWD = "/home/test/proj-alpha";
+const REPO = "proj-alpha";
+
+describe("parseTranscriptText / simple.jsonl", () => {
+  it("returns the four expected turns in order", async () => {
+    const turns = await parseTranscriptFile(fixture("simple.jsonl"));
+    expect(turns).toHaveLength(4);
+    expect(turns.map((t) => t.uuid)).toEqual(["s-u1", "s-a1", "s-u2", "s-a2"]);
+    expect(turns.map((t) => t.role)).toEqual(["user", "assistant", "user", "assistant"]);
+  });
+
+  it("captures the human prompt as a human turn", async () => {
+    const [prompt] = await parseTranscriptFile(fixture("simple.jsonl"));
+    expect(prompt).toEqual({
+      sessionId: SESSION_ID,
+      uuid: "s-u1",
+      timestamp: "2026-03-01T10:00:00.000Z",
+      role: "user",
+      text: "Add a health check endpoint to the server",
+      toolUses: [],
+      toolResults: [],
+      isHuman: true,
+      cwd: CWD,
+      repo: REPO,
+    });
+  });
+
+  it("extracts text and tool_use from the assistant turn, excluding thinking", async () => {
+    const turns = await parseTranscriptFile(fixture("simple.jsonl"));
+    const assistant = turns[1];
+    expect(assistant.role).toBe("assistant");
+    expect(assistant.isHuman).toBe(false);
+    expect(assistant.text).toBe("I'll check the existing routes first.");
+    expect(assistant.text).not.toContain("should look at the existing layout");
+    expect(assistant.toolUses).toEqual([
+      { id: "toolu_s01", name: "Bash", input: { command: "ls src" } },
+    ]);
+    expect(assistant.toolResults).toEqual([]);
+  });
+
+  it("treats a tool_result user line as non-human with toolResults populated", async () => {
+    const turns = await parseTranscriptFile(fixture("simple.jsonl"));
+    const toolResultTurn = turns[2];
+    expect(toolResultTurn.role).toBe("user");
+    expect(toolResultTurn.isHuman).toBe(false);
+    expect(toolResultTurn.toolResults).toEqual([
+      { toolUseId: "toolu_s01", isError: false },
+    ]);
+    expect(toolResultTurn.toolUses).toEqual([]);
+  });
+
+  it("parses the closing assistant text turn", async () => {
+    const turns = await parseTranscriptFile(fixture("simple.jsonl"));
+    const last = turns[3];
+    expect(last.isHuman).toBe(false);
+    expect(last.text).toBe(
+      "The routes live in routes.ts, so I will add a GET /health handler there.",
+    );
+    expect(last.toolUses).toEqual([]);
+    expect(last.timestamp).toBe("2026-03-01T10:00:09.000Z");
+  });
+});
+
+describe("parseTranscriptText / question.jsonl", () => {
+  it("returns five turns with the expected human flags", async () => {
+    const turns = await parseTranscriptFile(fixture("question.jsonl"));
+    expect(turns).toHaveLength(5);
+    expect(turns.map((t) => t.isHuman)).toEqual([true, false, true, false, false]);
+  });
+
+  it("keeps the assistant's text question", async () => {
+    const turns = await parseTranscriptFile(fixture("question.jsonl"));
+    expect(turns[1].role).toBe("assistant");
+    expect(turns[1].text).toBe("Should I use Redis or an in-memory cache?");
+    expect(turns[1].toolUses).toEqual([]);
+  });
+
+  it("captures the user's free-text answer as a human turn", async () => {
+    const turns = await parseTranscriptFile(fixture("question.jsonl"));
+    expect(turns[2].isHuman).toBe(true);
+    expect(turns[2].role).toBe("user");
+    expect(turns[2].text).toBe("in-memory is fine");
+    expect(turns[2].toolResults).toEqual([]);
+  });
+
+  it("captures the AskUserQuestion tool_use with its structured input", async () => {
+    const turns = await parseTranscriptFile(fixture("question.jsonl"));
+    const ask = turns[3];
+    expect(ask.role).toBe("assistant");
+    expect(ask.isHuman).toBe(false);
+    expect(ask.toolUses).toEqual([
+      {
+        id: "toolu_ask1",
+        name: "AskUserQuestion",
+        input: {
+          questions: [
+            {
+              question: "Which eviction policy should the cache use?",
+              options: [{ label: "LRU" }, { label: "TTL only" }],
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("treats the AskUserQuestion answer as a tool_result, not a human turn", async () => {
+    const turns = await parseTranscriptFile(fixture("question.jsonl"));
+    const answer = turns[4];
+    expect(answer.isHuman).toBe(false);
+    expect(answer.toolResults).toEqual([{ toolUseId: "toolu_ask1", isError: false }]);
+    expect(answer.text).toBe("");
+  });
+});
+
+describe("parseTranscriptText / correction.jsonl", () => {
+  it("returns five turns with the expected human flags", async () => {
+    const turns = await parseTranscriptFile(fixture("correction.jsonl"));
+    expect(turns).toHaveLength(5);
+    expect(turns.map((t) => t.isHuman)).toEqual([true, false, false, false, true]);
+  });
+
+  it("records the npm install Bash tool_use that the user later objects to", async () => {
+    const turns = await parseTranscriptFile(fixture("correction.jsonl"));
+    const install = turns[1];
+    expect(install.text).toBe("I'll pull in lodash for the date helper.");
+    expect(install.toolUses).toEqual([
+      { id: "toolu_c01", name: "Bash", input: { command: "npm install lodash" } },
+    ]);
+  });
+
+  it("marks the tool_result for the install as non-human", async () => {
+    const turns = await parseTranscriptFile(fixture("correction.jsonl"));
+    expect(turns[2].isHuman).toBe(false);
+    expect(turns[2].toolResults).toEqual([{ toolUseId: "toolu_c01", isError: false }]);
+  });
+
+  it("captures the user's correction as the final human turn", async () => {
+    const turns = await parseTranscriptFile(fixture("correction.jsonl"));
+    const correction = turns[4];
+    expect(correction.role).toBe("user");
+    expect(correction.isHuman).toBe(true);
+    expect(correction.text).toBe("no, don't add a dependency, use the stdlib instead");
+    expect(correction.timestamp).toBe("2026-03-01T11:00:20.000Z");
+    expect(correction.cwd).toBe(CWD);
+    expect(correction.repo).toBe(REPO);
+  });
+});
+
+describe("parseTranscriptText / noise.jsonl", () => {
+  let turns: Awaited<ReturnType<typeof parseTranscriptFile>>;
+
+  beforeAll(async () => {
+    turns = await parseTranscriptFile(fixture("noise.jsonl"));
+  });
+
+  it("yields only the one real human prompt as a human turn", () => {
+    const human = turns.filter((t) => t.isHuman);
+    expect(human).toHaveLength(1);
+    expect(human[0].text).toBe("Please write a README section for the health endpoint.");
+    expect(human[0].uuid).toBe("n-real-1");
+  });
+
+  it("skips skippable line kinds, sidechain lines, and malformed lines", () => {
+    const texts = turns.map((t) => t.text).join("\n");
+    expect(texts).not.toContain("subagent chatter");
+    expect(texts).not.toContain("queued follow-up");
+    expect(texts).not.toContain("Conversation compacted");
+    expect(texts).not.toContain("truncated and not valid json");
+    expect(turns.some((t) => t.uuid === "n-side-1")).toBe(false);
+    expect(turns.some((t) => t.uuid === "n-snap-1")).toBe(false);
+    expect(turns.some((t) => t.uuid === "n-att-1")).toBe(false);
+    expect(turns.some((t) => t.uuid === "n-sys-1")).toBe(false);
+  });
+
+  it("does not treat meta, command, local-command, or system-reminder user lines as human prompts", () => {
+    for (const uuid of ["n-meta-1", "n-cmd-1", "n-lcs-1", "n-sr-1"]) {
+      const match = turns.find((t) => t.uuid === uuid);
+      if (match) {
+        expect(match.isHuman).toBe(false);
+      }
+    }
+  });
+
+  it("keeps the real prompt's session, cwd, and repo metadata", () => {
+    const real = turns.find((t) => t.uuid === "n-real-1");
+    expect(real).toBeDefined();
+    expect(real?.sessionId).toBe(SESSION_ID);
+    expect(real?.timestamp).toBe("2026-03-01T12:00:12.000Z");
+    expect(real?.cwd).toBe(CWD);
+    expect(real?.repo).toBe(REPO);
+  });
+});
+
+describe("parseTranscriptText tolerance", () => {
+  it("returns an empty array for empty or blank input without throwing", () => {
+    expect(parseTranscriptText("")).toEqual([]);
+    expect(parseTranscriptText("\n\n   \n")).toEqual([]);
+  });
+
+  it("returns an empty array for input that is entirely malformed without throwing", () => {
+    expect(() => parseTranscriptText("{not json\n[1,2\nnull\n")).not.toThrow();
+    expect(parseTranscriptText("{not json\n[1,2\nnull\n")).toEqual([]);
+  });
+
+  it("parses valid lines around a malformed line", () => {
+    const valid = JSON.stringify({
+      type: "user",
+      message: { role: "user", content: "still here" },
+      sessionId: SESSION_ID,
+      uuid: "t-1",
+      timestamp: "2026-03-01T13:00:00.000Z",
+      cwd: CWD,
+      isSidechain: false,
+    });
+    const turns = parseTranscriptText(`${valid}\n{"type":"user","message":\n${valid}\n`);
+    expect(turns.map((t) => t.text)).toEqual(["still here", "still here"]);
+  });
+});
+
+describe("findTranscriptFiles", () => {
+  let root: string;
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "personify-transcripts-"));
+    await mkdir(join(root, "proj-a", "nested"), { recursive: true });
+    await mkdir(join(root, "proj-b"), { recursive: true });
+    await writeFile(join(root, "proj-a", "s1.jsonl"), "");
+    await writeFile(join(root, "proj-a", "readme.txt"), "not a transcript");
+    await writeFile(join(root, "proj-a", "nested", "deep.jsonl"), "");
+    await writeFile(join(root, "proj-b", "s2.jsonl"), "");
+    await writeFile(join(root, "top.jsonl"), "");
+  });
+
+  afterAll(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("returns only *.jsonl files exactly one directory level below the root", async () => {
+    const files = await findTranscriptFiles(root);
+    expect([...files].map((f) => resolve(f)).sort()).toEqual(
+      [join(root, "proj-a", "s1.jsonl"), join(root, "proj-b", "s2.jsonl")]
+        .map((f) => resolve(f))
+        .sort(),
+    );
+  });
+
+  it("skips non-.jsonl files and files nested deeper than one level", async () => {
+    const files = await findTranscriptFiles(root);
+    expect(files.some((f) => f.endsWith("readme.txt"))).toBe(false);
+    expect(files.some((f) => f.endsWith("deep.jsonl"))).toBe(false);
+    expect(files.some((f) => f.endsWith("top.jsonl"))).toBe(false);
+  });
+});
