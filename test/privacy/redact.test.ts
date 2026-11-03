@@ -474,3 +474,89 @@ describe('redact: PGP, vendor tokens, widened names', () => {
     },
   );
 });
+
+describe('card numbers', () => {
+  it.each([
+    '4111 1111 1111 1111',
+    '4111-1111-1111-1111',
+    '4111111111111111',
+    '378282246310005',
+    '3782 822463 10005',
+    '5555555555554444',
+    '6011111111111117',
+  ])('redacts %s', (card) => {
+    const r = redact(`card ${card} end`);
+    expect(r.text).toBe('card [REDACTED:card] end');
+    expect(r.counts.card).toBe(1);
+  });
+
+  it('keeps Luhn-invalid and non-issuer numbers', () => {
+    for (const s of ['4111 1111 1111 1112', '1234567890123456', 'order 1730000000000 ok', '9999999999999999']) {
+      expect(redact(s).text).toBe(s);
+    }
+  });
+  it('does not match inside longer digit runs', () => {
+    const s = '41111111111111111234';
+    expect(redact(s).text).toBe(s);
+    const t = '4111 1111 1111 1111 1234';
+    expect(redact(t).text).toBe(t);
+  });
+  it('handles JSON, prose and multiple cards', () => {
+    const r = redact('{"pan":"4111111111111111","alt":"5555-5555-5555-4444"} or use 378282246310005.');
+    expect(r.text).toBe('{"pan":"[REDACTED:card]","alt":"[REDACTED:card]"} or use [REDACTED:card].');
+    expect(r.counts.card).toBe(3);
+  });
+  it('keeps UUIDs, SHAs, versions, timestamps', () => {
+    for (const s of [
+      '550e8400-e29b-41d4-a716-446655440000',
+      'a94a8fe5ccb19ba61c4c0873d391e987982fbbd3',
+      'v1.2.3 build 20261103',
+      '2026-11-03T12:00:00.000Z',
+    ]) {
+      expect(redact(s).text).toBe(s);
+    }
+    expect(redact('call (555) 123-4567').text).toBe('call [REDACTED:phone]');
+  });
+  it('is idempotent', () => {
+    const once = redactText('pay 4111 1111 1111 1111 now');
+    expect(redactText(once)).toBe(once);
+  });
+});
+
+describe('US SSN', () => {
+  it.each(['123-45-6789', '123 45 6789'])('redacts %s', (ssn) => {
+    const r = redact(`x ${ssn} y`);
+    expect(r.text).toBe('x [REDACTED:ssn] y');
+    expect(r.counts.ssn).toBe(1);
+  });
+  it('handles label and prose', () => {
+    expect(redactText('SSN: 123-45-6789.')).toBe('SSN: [REDACTED:ssn].');
+    expect(redactText('my number is 078-05-1120, thanks')).toBe('my number is [REDACTED:ssn], thanks');
+  });
+  it.each([
+    '000-12-3456', '666-12-3456', '900-12-3456', '999-12-3456', '123-00-4567', '123-45-0000',
+    '2026-11-03', '555-12-3456-7', '1234-56-7890', 'PN123-45-6789', '123-45-6789A', '123456789',
+    '550e8400-e29b-41d4-a716-446655440000', '1 123 45 6789 2', '123-45-6789-01',
+  ])('keeps %s', (s) => {
+    expect(redact(s).text).toBe(s);
+  });
+  it('is idempotent', () => {
+    const once = redactText('SSN 123-45-6789');
+    expect(redactText(once)).toBe(once);
+  });
+});
+
+describe('card/ssn performance', () => {
+  const big = [
+    ['digits and dashes', '1234-'.repeat(100_000)],
+    ['4111 groups', '4111 '.repeat(100_000)],
+    ['long digits', '1'.repeat(500_000)],
+    ['ssn-like', '123-45-'.repeat(70_000)],
+    ['digit-space', '1 '.repeat(250_000)],
+  ];
+  it.each(big)('%s under 500ms', (_n, s) => {
+    const t = Date.now();
+    redact(s);
+    expect(Date.now() - t).toBeLessThan(500);
+  });
+});

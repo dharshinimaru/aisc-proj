@@ -78,6 +78,50 @@ function phoneReplace(m: string): string | null {
   return ph('phone');
 }
 
+function luhnOk(digits: string): boolean {
+  let sum = 0;
+  let dbl = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = digits.charCodeAt(i) - 48;
+    if (dbl) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+    dbl = !dbl;
+  }
+  return sum % 10 === 0;
+}
+
+function cardPrefixOk(d: string): boolean {
+  const p2 = +d.slice(0, 2);
+  const p3 = +d.slice(0, 3);
+  const p4 = +d.slice(0, 4);
+  if (d[0] === '4') return true; // Visa
+  if (p2 >= 51 && p2 <= 55) return true; // Mastercard
+  if (p4 >= 2221 && p4 <= 2720) return true; // Mastercard 2-series
+  if (p2 === 34 || p2 === 37) return true; // Amex
+  if (p4 === 6011 || p2 === 65 || (p3 >= 644 && p3 <= 649)) return true; // Discover
+  if (p4 >= 3528 && p4 <= 3589) return true; // JCB
+  if ((p3 >= 300 && p3 <= 305) || p2 === 36 || p2 === 38) return true; // Diners
+  return false;
+}
+
+function cardReplace(m: string): string | null {
+  const seps = m.replace(/\d/g, '');
+  if (seps.length > 0 && new Set(seps).size > 1) return null; // mixed separators
+  const digits = m.replace(/\D/g, '');
+  if (digits.length < 13 || digits.length > 19) return null;
+  if (!cardPrefixOk(digits) || !luhnOk(digits)) return null;
+  return ph('card');
+}
+
+function ssnReplace(_m: string, area: string, _sep: string, group: string, serial: string): string | null {
+  if (area === '000' || area === '666' || area[0] === '9') return null;
+  if (group === '00' || serial === '0000') return null;
+  return ph('ssn');
+}
+
 function assignmentReplace(
   match: string,
   head: string,
@@ -239,6 +283,13 @@ const RULES: Rule[] = [
     replace: ipv6Replace,
   },
 
+  // Payment cards (Luhn + issuer prefix, non-digit boundaries)
+  {
+    type: 'card',
+    re: /(?<!\d)(?<!\d[ -])\d(?:[ -]?\d){12,18}(?!\d)(?![ -]\d)/g,
+    replace: cardReplace,
+  },
+
   // Phone: international (+CC ...) and US (xxx) xxx-xxxx / xxx-xxx-xxxx
   {
     type: 'phone',
@@ -249,6 +300,13 @@ const RULES: Rule[] = [
     type: 'phone',
     re: /(?<![\w.-])(?:\(\d{3}\)[ .-]?|\d{3}[-. ])\d{3}[-. ]\d{4}(?![\w-]|\.\d)/g,
     replace: phoneReplace,
+  },
+
+  // US SSN: separators required (bare 9-digit runs are too ambiguous)
+  {
+    type: 'ssn',
+    re: /(?<![\w-])(?<!\d[ -])(\d{3})([- ])(\d{2})\2(\d{4})(?!\w|-\w|[ -]\d)/g,
+    replace: ssnReplace as Replacer,
   },
 ];
 
