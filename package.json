@@ -1,0 +1,28 @@
+{
+  "name": "personify",
+  "version": "0.0.1",
+  "description": "A live model of your intent that keeps coding agents on course while you're away.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "personify": "dist/cli/index.js",
+    "personify-hook": "dist/hook/shim.js",
+    "personify-daemon": "dist/daemon/server.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "dev:daemon": "tsx src/daemon/server.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
