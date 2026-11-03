@@ -81,34 +81,47 @@ function findFeaturesSection(lines: string[]): { header: number; end: number } |
   return null;
 }
 
+/** Preferred key. Must not match the deprecated `codex_hooks` alias. */
+const HOOKS_LINE = /^\s*hooks\s*=/;
 const CODEX_HOOKS_LINE = /^\s*codex_hooks\s*=/;
 
-function parseCodexHooksLine(line: string): boolean | null {
-  const m = line.match(/^\s*codex_hooks\s*=\s*(true|false)\b/i);
+export interface CodexInstallResult {
+  /** True when the config already had `[features] hooks = false` and install set it to true. */
+  flippedDisabledHooks: boolean;
+}
+
+function parseBoolAssign(line: string, key: "hooks" | "codex_hooks"): boolean | null {
+  const re = key === "hooks" ? /^\s*hooks\s*=\s*(true|false)\b/i : /^\s*codex_hooks\s*=\s*(true|false)\b/i;
+  const m = line.match(re);
   if (!m) return null;
   return m[1]!.toLowerCase() === "true";
 }
 
-/** Original `[features].codex_hooks` value, if any. */
-export function readCodexHooksFlag(toml: string): boolean | "absent" {
+function readFeatureFlag(toml: string, key: "hooks" | "codex_hooks"): boolean | "absent" {
+  const lineRe = key === "hooks" ? HOOKS_LINE : CODEX_HOOKS_LINE;
   const lines = toml.split(/\r?\n/);
   const section = findFeaturesSection(lines);
   if (!section) return "absent";
   for (let i = section.header + 1; i < section.end; i++) {
     const line = lines[i] ?? "";
-    if (!CODEX_HOOKS_LINE.test(line)) continue;
-    const v = parseCodexHooksLine(line);
+    if (!lineRe.test(line)) continue;
+    const v = parseBoolAssign(line, key);
     return v === null ? "absent" : v;
   }
   return "absent";
 }
 
+/** `[features].hooks` value, if any. */
+export function readHooksFlag(toml: string): boolean | "absent" {
+  return readFeatureFlag(toml, "hooks");
+}
+
 /**
- * Set `[features] codex_hooks = <value>` without rewriting the rest of the file.
- * Docs now prefer `[features] hooks`; the task asks for the `codex_hooks` alias.
+ * Set `[features] hooks = <value>` without rewriting the rest of the file.
+ * Does not touch `codex_hooks` or any other key.
  */
-export function setCodexHooksFlag(toml: string, value: boolean): string {
-  const line = `codex_hooks = ${value}`;
+export function setHooksFlag(toml: string, value: boolean): string {
+  const line = `hooks = ${value}`;
   const raw = toml.replace(/\r\n/g, "\n");
   const hadTrailingNl = raw.endsWith("\n") || raw.length === 0;
   const lines = raw.split("\n");
@@ -122,7 +135,7 @@ export function setCodexHooksFlag(toml: string, value: boolean): string {
 
   let replaced = false;
   for (let i = section.header + 1; i < section.end; i++) {
-    if (CODEX_HOOKS_LINE.test(lines[i] ?? "")) {
+    if (HOOKS_LINE.test(lines[i] ?? "")) {
       lines[i] = line;
       replaced = true;
       break;
@@ -138,7 +151,8 @@ export function setCodexHooksFlag(toml: string, value: boolean): string {
   return hadTrailingNl || !raw ? `${out}\n` : out;
 }
 
-export function removeCodexHooksFlag(toml: string): string {
+function removeFeatureFlag(toml: string, key: "hooks" | "codex_hooks"): string {
+  const lineRe = key === "hooks" ? HOOKS_LINE : CODEX_HOOKS_LINE;
   const raw = toml.replace(/\r\n/g, "\n");
   const hadTrailingNl = raw.endsWith("\n");
   const lines = raw.split("\n");
@@ -149,10 +163,9 @@ export function removeCodexHooksFlag(toml: string): string {
 
   const next = lines.filter((_, i) => {
     if (i <= section.header || i >= section.end) return true;
-    return !CODEX_HOOKS_LINE.test(lines[i] ?? "");
+    return !lineRe.test(lines[i] ?? "");
   });
 
-  // Drop an empty [features] table (header plus only blanks/comments).
   const empty = findFeaturesSection(next);
   if (empty) {
     const hasAssignment = next.slice(empty.header + 1, empty.end).some((l) => {
@@ -170,11 +183,20 @@ export function removeCodexHooksFlag(toml: string): string {
   return hadTrailingNl || raw.endsWith("\n") ? `${out}\n` : out;
 }
 
-function restoreCodexHooks(current: string, originalToml: string | null): string {
-  if (originalToml === null) return removeCodexHooksFlag(current);
-  const orig = readCodexHooksFlag(originalToml);
-  if (orig === "absent") return removeCodexHooksFlag(current);
-  return setCodexHooksFlag(current, orig);
+/**
+ * Restore `[features].hooks` to the pre-install value.
+ * Drop `codex_hooks` only when it was absent from the original (we inserted it).
+ * A `codex_hooks` line the user already had is left unchanged.
+ */
+function restoreFeatureFlags(current: string, originalToml: string | null): string {
+  let next = current;
+  const origHooks = originalToml === null ? "absent" : readFeatureFlag(originalToml, "hooks");
+  if (origHooks === "absent") next = removeFeatureFlag(next, "hooks");
+  else if (readFeatureFlag(next, "hooks") !== origHooks) next = setHooksFlag(next, origHooks);
+
+  const origAlias = originalToml === null ? "absent" : readFeatureFlag(originalToml, "codex_hooks");
+  if (origAlias === "absent") next = removeFeatureFlag(next, "codex_hooks");
+  return next;
 }
 
 function readHooksFile(hooksPath: string): Record<string, unknown> {
@@ -224,13 +246,18 @@ function stripPersonifyHooks(doc: Record<string, unknown>): Record<string, unkno
 }
 
 /**
- * Enable Codex hooks in `configDir/config.toml` and merge personify entries
- * into `configDir/hooks.json`. Backs up each original once to `*.personify.bak`.
+ * Enable Codex hooks in `configDir/config.toml` (`[features] hooks = true`) and
+ * merge personify entries into `configDir/hooks.json`. Backs up each original
+ * once to `*.personify.bak`.
+ *
+ * If the user had `hooks = false`, it is set to true and
+ * `flippedDisabledHooks` is true so onboarding can say so.
+ * Never writes or rewrites `codex_hooks`.
  *
  * Callers must pass an explicit directory. Tests must use a temp dir — never
  * the real ~/.codex.
  */
-export function install(configDir: string): void {
+export function install(configDir: string): CodexInstallResult {
   if (!configDir) throw new Error("configDir is required");
   mkdirSync(configDir, { recursive: true });
 
@@ -242,13 +269,16 @@ export function install(configDir: string): void {
   backupIfOriginal(hooksPath);
 
   const toml = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
-  writeFileSync(configPath, setCodexHooksFlag(toml, true), "utf8");
+  const flippedDisabledHooks = readHooksFlag(toml) === false;
+  writeFileSync(configPath, setHooksFlag(toml, true), "utf8");
   writeJson(hooksPath, mergePersonifyHooks(doc));
+  return { flippedDisabledHooks };
 }
 
 /**
- * Remove personify-hook codex entries and restore `[features].codex_hooks`
- * to its pre-install value (or drop the key if we added it).
+ * Remove personify-hook codex entries and restore `[features].hooks` to its
+ * pre-install value (or drop the key if we added it). Removes `codex_hooks`
+ * only when that line was not in the original file.
  */
 export function uninstall(configDir: string): void {
   if (!configDir) throw new Error("configDir is required");
@@ -264,7 +294,7 @@ export function uninstall(configDir: string): void {
     const current = readFileSync(configPath, "utf8");
     const bak = backupPath(configPath);
     const original = existsSync(bak) ? readFileSync(bak, "utf8") : null;
-    const next = restoreCodexHooks(current, original);
+    const next = restoreFeatureFlags(current, original);
     if (next.trim().length === 0 && original === null) unlinkSync(configPath);
     else writeFileSync(configPath, next, "utf8");
   }

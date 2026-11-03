@@ -7,8 +7,8 @@ import {
   backupPath,
   install,
   personifyCommand,
-  readCodexHooksFlag,
-  setCodexHooksFlag,
+  readHooksFlag,
+  setHooksFlag,
   uninstall,
 } from "../src/daemon/install/codex.js";
 
@@ -56,13 +56,14 @@ describe("install/uninstall Codex configDir", () => {
     return dir;
   }
 
-  it("creates config.toml with [features] codex_hooks = true and a nested hooks.json", () => {
+  it("creates config.toml with [features] hooks = true and a nested hooks.json", () => {
     const dir = freshDir();
-    install(dir);
+    expect(install(dir)).toEqual({ flippedDisabledHooks: false });
     const toml = readFileSync(join(dir, "config.toml"), "utf8");
     expect(toml).toContain("[features]");
-    expect(toml).toMatch(/codex_hooks\s*=\s*true/);
-    expect(readCodexHooksFlag(toml)).toBe(true);
+    expect(toml).toMatch(/^hooks\s*=\s*true$/m);
+    expect(toml).not.toMatch(/codex_hooks/);
+    expect(readHooksFlag(toml)).toBe(true);
 
     const doc = JSON.parse(readFileSync(join(dir, "hooks.json"), "utf8")) as {
       hooks: Record<string, Array<{ hooks: Array<{ type: string; command: string }> }>>;
@@ -100,14 +101,27 @@ describe("install/uninstall Codex configDir", () => {
     expect(toml).toContain('model = "gpt-5"');
     expect(toml).toContain("shell_tool = true");
     expect(toml).toContain("max_bytes = 1024");
-    expect(toml).toMatch(/codex_hooks\s*=\s*true/);
+    expect(toml).toMatch(/^hooks\s*=\s*true$/m);
+    expect(toml).not.toMatch(/codex_hooks/);
   });
 
-  it("flips an existing codex_hooks = false to true", () => {
+  it("flips an existing hooks = false to true and reports it", () => {
     const dir = freshDir();
-    writeFileSync(join(dir, "config.toml"), "[features]\ncodex_hooks = false\n");
-    install(dir);
-    expect(readCodexHooksFlag(readFileSync(join(dir, "config.toml"), "utf8"))).toBe(true);
+    writeFileSync(join(dir, "config.toml"), "[features]\nhooks = false\nshell_tool = true\n");
+    expect(install(dir)).toEqual({ flippedDisabledHooks: true });
+    const toml = readFileSync(join(dir, "config.toml"), "utf8");
+    expect(readHooksFlag(toml)).toBe(true);
+    expect(toml).toContain("shell_tool = true");
+  });
+
+  it("leaves the user's own codex_hooks key untouched", () => {
+    const dir = freshDir();
+    writeFileSync(join(dir, "config.toml"), "[features]\ncodex_hooks = false\nshell_tool = true\n");
+    expect(install(dir)).toEqual({ flippedDisabledHooks: false });
+    const toml = readFileSync(join(dir, "config.toml"), "utf8");
+    expect(toml).toMatch(/codex_hooks\s*=\s*false/);
+    expect(readHooksFlag(toml)).toBe(true);
+    expect(toml).toContain("shell_tool = true");
   });
 
   it("keeps existing matcher groups and appends a personify group", () => {
@@ -176,9 +190,12 @@ describe("install/uninstall Codex configDir", () => {
     expect(existsSync(backupPath(join(dir, "hooks.json")))).toBe(false);
   });
 
-  it("uninstall removes only personify groups and restores codex_hooks = false", () => {
+  it("uninstall restores hooks = false and leaves the user's codex_hooks alone", () => {
     const dir = freshDir();
-    writeFileSync(join(dir, "config.toml"), "[features]\ncodex_hooks = false\nshell_tool = true\n");
+    writeFileSync(
+      join(dir, "config.toml"),
+      "[features]\nhooks = false\ncodex_hooks = false\nshell_tool = true\n",
+    );
     writeFileSync(
       join(dir, "hooks.json"),
       JSON.stringify({
@@ -187,11 +204,12 @@ describe("install/uninstall Codex configDir", () => {
         },
       }),
     );
-    install(dir);
+    expect(install(dir).flippedDisabledHooks).toBe(true);
     uninstall(dir);
 
     const toml = readFileSync(join(dir, "config.toml"), "utf8");
-    expect(readCodexHooksFlag(toml)).toBe(false);
+    expect(readHooksFlag(toml)).toBe(false);
+    expect(toml).toMatch(/codex_hooks\s*=\s*false/);
     expect(toml).toContain("shell_tool = true");
 
     const doc = JSON.parse(readFileSync(join(dir, "hooks.json"), "utf8"));
@@ -206,6 +224,23 @@ describe("install/uninstall Codex configDir", () => {
     expect(existsSync(join(dir, "config.toml"))).toBe(false);
     const doc = JSON.parse(readFileSync(join(dir, "hooks.json"), "utf8"));
     expect(doc.hooks).toEqual({});
+  });
+
+  it("uninstall removes codex_hooks only when that line was ours", () => {
+    const dir = freshDir();
+    const configPath = join(dir, "config.toml");
+    writeFileSync(configPath, "[features]\nshell_tool = true\n");
+    install(dir);
+    // Simulate an older installer that inserted the deprecated alias.
+    writeFileSync(
+      configPath,
+      readFileSync(configPath, "utf8").replace("[features]\n", "[features]\ncodex_hooks = true\n"),
+    );
+    uninstall(dir);
+    const toml = readFileSync(configPath, "utf8");
+    expect(toml).not.toMatch(/codex_hooks/);
+    expect(toml).not.toMatch(/^hooks\s*=/m);
+    expect(toml).toContain("shell_tool = true");
   });
 
   it("uninstall is a no-op when the directory is empty", () => {
@@ -231,10 +266,12 @@ describe("install/uninstall Codex configDir", () => {
     expect(uninstall.length).toBe(1);
   });
 
-  it("setCodexHooksFlag does not swallow a following table", () => {
-    const out = setCodexHooksFlag("[features]\nshell = true\n\n[history]\nn = 1\n", true);
+  it("setHooksFlag does not swallow a following table or a codex_hooks line", () => {
+    const out = setHooksFlag("[features]\ncodex_hooks = false\nshell = true\n\n[history]\nn = 1\n", true);
     expect(out).toContain("shell = true");
+    expect(out).toContain("codex_hooks = false");
     expect(out).toContain("[history]");
-    expect(out.indexOf("codex_hooks = true")).toBeLessThan(out.indexOf("[history]"));
+    expect(out.indexOf("hooks = true")).toBeLessThan(out.indexOf("[history]"));
+    expect(out.split("\n").filter((l) => /^\s*hooks\s*=/.test(l))).toEqual(["hooks = true"]);
   });
 });
