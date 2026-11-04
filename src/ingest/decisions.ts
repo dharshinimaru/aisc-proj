@@ -236,7 +236,7 @@ function describeBash(command: string): string {
   return `Bash: ${keep ? `${cmd} ${second}` : cmd}`;
 }
 
-function describeUse(use: Turn["toolUses"][number]): string {
+export function describeUse(use: Turn["toolUses"][number]): string {
   let d: string;
   if (use.name === "Bash") {
     const cmd = inputRec(use.input).command;
@@ -296,7 +296,7 @@ const FILE_LIKE = /\S*[\\/]\S*|\S+\.[A-Za-z0-9]{1,6}\b\S*/g;
  * Decision type from the AGENT side only (its question, options, or proposed action). Never pass the
  * user's reply: the type is a model input and a baseline feature, so using the reply would leak the outcome.
  */
-function classify(...texts: Array<string | undefined>): DecisionType {
+export function classify(...texts: Array<string | undefined>): DecisionType {
   const hay = texts
     .filter((t): t is string => !!t && !READ_ONLY_DESC.test(t))
     .map((t) => t.replace(FILE_LIKE, " "))
@@ -326,12 +326,12 @@ const MAX_CORRECTION_LEN = 400; // longer messages are new task prompts, not cor
 const PASTED_LED = /^\s*(<pasted_content|\[Image\b)/i;
 const REVERT = /\b(revert|undo|roll ?back)\b/i;
 const INTERRUPTED = /^\s*\[Request interrupted by user/i;
-const YES =
+export const YES =
   /^\s*(yes|yeah|yep|yup|sure|ok|okay|k|go ahead|go|do it|sounds good|please do|proceed|continue|lgtm|ship it|looks good|approved?|y)\b/i;
 const NO = /^\s*(no|nope|n)\b[\s.!]*$/i;
 const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth"];
 
-function isCorrection(text: string): boolean {
+export function isCorrection(text: string): boolean {
   if (text.length > MAX_CORRECTION_LEN || PASTED_LED.test(text)) return false;
   return CORRECTION_START.test(text) || CORRECTION_ANY.test(text.slice(0, CORRECTION_ANY_WINDOW));
 }
