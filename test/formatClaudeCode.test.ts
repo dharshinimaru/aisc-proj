@@ -108,7 +108,32 @@ describe("formatClaudeCode: PreToolUse", () => {
     });
   });
 
-  it.each(["allow", "escalate"] as const)("%s -> no output", (k) => {
+  it("escalate -> ask (holds the call) with the question as the reason", () => {
+    const out = formatClaudeCode("PreToolUse", escalate);
+    expect(out.exitCode).toBe(0);
+    expect(parse(out)).toStrictEqual({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "ask",
+        permissionDecisionReason: QUESTION,
+      },
+    });
+  });
+
+  it("escalate with an empty or non-string question fails open", () => {
+    expectNoOutput(formatClaudeCode("PreToolUse", { action: "escalate", question: "", decisionId: DID }));
+    expectNoOutput(formatClaudeCode("PreToolUse", { action: "escalate", question: 5 as unknown as string, decisionId: DID }));
+  });
+
+  it("PermissionRequest escalate -> no output (the normal dialog is the hold)", () => {
+    expectNoOutput(formatClaudeCode("PermissionRequest", escalate));
+  });
+
+  it("escalate on Stop is still no output", () => {
+    expectNoOutput(formatClaudeCode("Stop", escalate));
+  });
+
+  it.each(["allow"] as const)("%s -> no output", (k) => {
     expectNoOutput(formatClaudeCode("PreToolUse", ALL_ACTIONS[k]!));
   });
 });

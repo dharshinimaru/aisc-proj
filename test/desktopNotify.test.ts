@@ -15,7 +15,7 @@ afterEach(() => {
 describe("desktopNotify", () => {
   it("passes text as osascript argv, never interpolated into the script", async () => {
     setPlatform("darwin");
-    execFile.mockImplementation((_c, _a, _o, cb: () => void) => cb());
+    execFile.mockImplementation((_c, _a, _o, cb: (e: null) => void) => cb(null));
     const evil = 'x" & (do shell script "touch /tmp/pwned") & "';
     await desktopNotify("title", evil);
     const [cmd, args] = execFile.mock.calls[0]!;
@@ -29,19 +29,25 @@ describe("desktopNotify", () => {
     expect(args.slice(0, 6).join(" ")).not.toContain("pwned");
   });
 
-  it("is a no-op off macOS", async () => {
+  it("resolves ok on success", async () => {
+    setPlatform("darwin");
+    execFile.mockImplementation((_c, _a, _o, cb: (e: null) => void) => cb(null));
+    await expect(desktopNotify("t", "m")).resolves.toBeUndefined();
+  });
+
+  it('is skipped (not an error) off macOS and never spawns', async () => {
     setPlatform("linux");
-    await desktopNotify("t", "m");
+    await expect(desktopNotify("t", "m")).resolves.toBe("skipped");
     expect(execFile).not.toHaveBeenCalled();
   });
 
-  it("resolves even if execFile throws or errors", async () => {
+  it("rejects when execFile throws or errors, so the caller can log the failure", async () => {
     setPlatform("darwin");
     execFile.mockImplementation(() => {
       throw new Error("ENOENT");
     });
-    await expect(desktopNotify("t", "m")).resolves.toBeUndefined();
+    await expect(desktopNotify("t", "m")).rejects.toThrow("ENOENT");
     execFile.mockImplementation((_c, _a, _o, cb: (e: Error) => void) => cb(new Error("failed")));
-    await expect(desktopNotify("t", "m")).resolves.toBeUndefined();
+    await expect(desktopNotify("t", "m")).rejects.toThrow("failed");
   });
 });

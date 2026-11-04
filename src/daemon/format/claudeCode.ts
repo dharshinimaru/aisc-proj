@@ -62,10 +62,21 @@ export function formatClaudeCode(
             },
           });
         }
+        // Escalate HOLDS the call: Claude Code asks the user instead of running the tool.
+        if (action.action === "escalate" && nonEmpty(action.question)) {
+          return json({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "ask",
+              permissionDecisionReason: action.question,
+            },
+          });
+        }
         return { exitCode: 0 };
       }
 
       case "PermissionRequest":
+        // escalate -> no output: the normal permission dialog is the hold.
         if (action.action === "deny" && nonEmpty(action.reason)) {
           return json({
             hookSpecificOutput: {

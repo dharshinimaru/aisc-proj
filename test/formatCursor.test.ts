@@ -39,10 +39,28 @@ describe("format: permission hooks (before* / preToolUse)", () => {
       });
     });
 
-    it.each(["allow", "inject", "escalate"] as const)(`${ev} %s -> no output`, (k) => {
+    it.each(["allow", "inject"] as const)(`${ev} %s -> no output`, (k) => {
       expectNoOutput(format(ev, ALL_ACTIONS[k]!));
     });
   }
+
+  for (const ev of ["preToolUse", "beforeShellExecution"] as const) {
+    it(`${ev} escalate -> deny, telling the agent to wait for the user`, () => {
+      const msg = `Waiting on the user to approve: ${QUESTION}`;
+      const out = format(ev, escalate);
+      expect(out.exitCode).toBe(0);
+      expect(parse(out)).toStrictEqual({ permission: "deny", user_message: msg, agent_message: msg });
+    });
+
+    it(`${ev} escalate with an empty question fails open`, () => {
+      expectNoOutput(format(ev, { action: "escalate", question: "", decisionId: DID }));
+    });
+  }
+
+  it("beforeMCPExecution / beforeReadFile escalate -> no output (not held)", () => {
+    expectNoOutput(format("beforeMCPExecution", escalate));
+    expectNoOutput(format("beforeReadFile", escalate));
+  });
 
   it("preToolUse answer -> permission deny with the answer as messages", () => {
     const out = format("preToolUse", answer);

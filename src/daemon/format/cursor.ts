@@ -62,6 +62,14 @@ export function format(nativeEvent: string, action: HookAction): NativeHookOutpu
           // Deny the tool (e.g. AskUserQuestion) and feed the predicted answer back.
           return json(permissionBody(nativeEvent, "deny", action.answer));
         }
+        // Escalate HOLDS the call: deny, telling the agent to wait for the user.
+        if (
+          action.action === "escalate" &&
+          nonEmpty(action.question) &&
+          (nativeEvent === "preToolUse" || nativeEvent === "beforeShellExecution")
+        ) {
+          return json(permissionBody(nativeEvent, "deny", `Waiting on the user to approve: ${action.question}`));
+        }
         return { exitCode: 0 };
       }
 

@@ -88,7 +88,7 @@ async function decide(
   );
   if (action.action === "escalate") {
     // Inbox row is written synchronously; notifications run in the background.
-    void escalate(action, event, store, { notifier: deps.notifier, log: deps.log });
+    void escalate(action, event, store, { notifier: deps.notifier, log: deps.log }, { nativeEvent: req.nativeEvent, raw: req.payload });
   }
   return action;
 }

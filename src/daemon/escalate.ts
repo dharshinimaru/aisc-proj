@@ -7,6 +7,7 @@
  * characters stripped and length capped. Never prompt text or code.
  */
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import type { AgentEvent, HookAction, UserSettings } from "../shared/schema.js";
 import type { InboxRecord, Store } from "./store.js";
 
@@ -15,10 +16,16 @@ export const NOTIFY_TITLE = "personify: your input is needed";
 const SLACK_TIMEOUT_MS = 3000;
 const OSASCRIPT_TIMEOUT_MS = 3000;
 
+/** Notifiers resolve when delivered, resolve "skipped" when not applicable, and reject on failure. */
+export type NotifyResult = void | "skipped";
+
 export interface Notifier {
-  desktop(title: string, message: string): Promise<void>;
-  slack(webhookUrl: string, text: string): Promise<void>;
+  desktop(title: string, message: string): Promise<NotifyResult>;
+  slack(webhookUrl: string, text: string): Promise<NotifyResult>;
 }
+
+/** Without a tool_use_id, a repeat of the same question in the same session within this window is a duplicate. */
+export const DEDUPE_WINDOW_MS = 60_000;
 
 type EscalateAction = Extract<HookAction, { action: "escalate" }>;
 
@@ -31,9 +38,9 @@ export function cleanQuestion(q: unknown): string {
 }
 
 /** macOS notification. The text is passed as argv, never interpolated into the script. */
-export function desktopNotify(title: string, message: string): Promise<void> {
-  if (process.platform !== "darwin") return Promise.resolve();
-  return new Promise((resolve) => {
+export function desktopNotify(title: string, message: string): Promise<NotifyResult> {
+  if (process.platform !== "darwin") return Promise.resolve("skipped");
+  return new Promise((resolve, reject) => {
     try {
       execFile(
         "osascript",
@@ -45,27 +52,24 @@ export function desktopNotify(title: string, message: string): Promise<void> {
           title,
         ],
         { timeout: OSASCRIPT_TIMEOUT_MS },
-        () => resolve(), // errors ignored: notification is best-effort
+        (err) => (err ? reject(err) : resolve()),
       );
-    } catch {
-      resolve();
+    } catch (e) {
+      reject(e);
     }
   });
 }
 
-/** Slack incoming webhook. https only; errors ignored. */
-export async function slackNotify(webhookUrl: string, text: string): Promise<void> {
-  try {
-    if (!/^https:\/\//i.test(webhookUrl)) return;
-    await fetch(webhookUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text }),
-      signal: AbortSignal.timeout(SLACK_TIMEOUT_MS),
-    });
-  } catch {
-    // ignore
-  }
+/** Slack incoming webhook. https only. Rejects on a non-https URL, network error, or non-2xx. */
+export async function slackNotify(webhookUrl: string, text: string): Promise<NotifyResult> {
+  if (!/^https:\/\//i.test(webhookUrl)) throw new Error("webhook url must be https");
+  const res = await fetch(webhookUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text }),
+    signal: AbortSignal.timeout(SLACK_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`http ${res.status}`);
 }
 
 export const defaultNotifier: Notifier = { desktop: desktopNotify, slack: slackNotify };
@@ -75,10 +79,34 @@ export interface EscalateDeps {
   log?: (msg: string) => void;
 }
 
-export function buildInboxRecord(action: EscalateAction, event: AgentEvent, now = new Date()): InboxRecord {
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Where the escalation came from; used to dedupe one tool call seen by several hooks. */
+export interface EscalateContext {
+  nativeEvent?: string;
+  raw?: unknown;
+}
+
+/**
+ * One tool call = one inbox row. When the raw payload has a tool_use_id the row id is derived from
+ * (session_id, tool_use_id), identical for every hook that sees the call. Otherwise undefined.
+ */
+export function dedupeKey(event: AgentEvent, raw: unknown): string | undefined {
+  const id = isObj(raw) && typeof raw.tool_use_id === "string" && raw.tool_use_id ? raw.tool_use_id : undefined;
+  if (!id) return undefined;
+  const h = createHash("sha256").update(`${event.sessionId}\u0000${id}`).digest("hex").slice(0, 24);
+  return `esc:${h}`;
+}
+
+export function buildInboxRecord(
+  action: EscalateAction,
+  event: AgentEvent,
+  now = new Date(),
+  key?: string,
+): InboxRecord {
   const rec: InboxRecord = {
-    id: action.decisionId,
-    decisionId: action.decisionId,
+    id: key ?? action.decisionId,
+    decisionId: action.decisionId, // the engine's id, kept so answers can be linked back
     sessionId: event.sessionId,
     agent: event.agent,
     question: cleanQuestion(action.question),
@@ -97,29 +125,52 @@ function loadSettings(store: Store): UserSettings | undefined {
   }
 }
 
+/** An open row for the same session and question created recently (used when there is no tool_use_id). */
+function recentDuplicate(store: Store, rec: InboxRecord, now: number): boolean {
+  return store
+    .listInbox({ status: "open" })
+    .some(
+      (r) =>
+        r.sessionId === rec.sessionId &&
+        r.question === rec.question &&
+        now - Date.parse(r.createdAt) >= 0 &&
+        now - Date.parse(r.createdAt) < DEDUPE_WINDOW_MS,
+    );
+}
+
 /**
  * Persist the escalation and fire notifications. Never throws. Returns a promise that
  * settles when notifications finish; callers must NOT await it on the hook path.
- * A decision already in the inbox is not notified again.
+ * One tool call yields one row and one notification, however many hooks report it.
+ * Every notification attempt and its result is logged (no question text).
  */
 export function escalate(
   action: EscalateAction,
   event: AgentEvent,
   store: Store | undefined,
   deps: EscalateDeps = {},
+  ctx: EscalateContext = {},
 ): Promise<void> {
   try {
     if (!action.decisionId) return Promise.resolve();
-    const rec = buildInboxRecord(action, event);
+    const key = dedupeKey(event, ctx.raw);
+    const rec = buildInboxRecord(action, event, new Date(), key);
+    const via = ctx.nativeEvent ?? event.kind;
     if (store) {
       let inserted = false;
       try {
+        if (!key && recentDuplicate(store, rec, Date.now())) {
+          deps.log?.(`escalation duplicate suppressed id=${rec.id} via=${via}`);
+          return Promise.resolve();
+        }
         inserted = store.insertInbox(rec);
+        if (!inserted) deps.log?.(`escalation duplicate suppressed id=${rec.id} via=${via}`);
       } catch (e) {
         deps.log?.(`inbox write failed: ${(e as Error).message}`);
         inserted = true; // still tell the user even if we could not persist
       }
       if (!inserted) return Promise.resolve();
+      deps.log?.(`escalation recorded id=${rec.id} via=${via}`);
     }
 
     const settings = store ? loadSettings(store) : undefined;
@@ -130,18 +181,29 @@ export function escalate(
     const body = `${rec.question || "An agent is waiting for your decision."}${where}`;
 
     const jobs: Promise<void>[] = [];
-    if (desktop) jobs.push(safe(() => notifier.desktop(NOTIFY_TITLE, body), deps.log, "desktop"));
-    if (slackUrl) jobs.push(safe(() => notifier.slack(slackUrl, `*${NOTIFY_TITLE}*\n${body}`), deps.log, "slack"));
+    if (desktop) jobs.push(attempt("desktop", rec.id, () => notifier.desktop(NOTIFY_TITLE, body), deps.log));
+    else deps.log?.(`notify desktop skipped (disabled in settings) id=${rec.id}`);
+    if (slackUrl) jobs.push(attempt("slack", rec.id, () => notifier.slack(slackUrl, `*${NOTIFY_TITLE}*\n${body}`), deps.log));
     return Promise.all(jobs).then(() => undefined);
   } catch {
     return Promise.resolve();
   }
 }
 
-async function safe(fn: () => Promise<void>, log: ((m: string) => void) | undefined, what: string): Promise<void> {
+async function attempt(
+  what: "desktop" | "slack",
+  id: string,
+  fn: () => Promise<NotifyResult>,
+  log: ((m: string) => void) | undefined,
+): Promise<void> {
+  const t0 = Date.now();
+  log?.(`notify ${what} attempt id=${id}`);
   try {
-    await fn();
-  } catch {
-    log?.(`${what} notification failed`);
+    const r = await fn();
+    log?.(`notify ${what} ${r === "skipped" ? "skipped (not supported here)" : "ok"} id=${id} ms=${Date.now() - t0}`);
+  } catch (e) {
+    // Error text only; never the URL (a Slack webhook URL is a secret).
+    const msg = ((e as Error)?.message ?? "error").replace(/https?:\/\/\S+/g, "<url>").slice(0, 120);
+    log?.(`notify ${what} error id=${id} ms=${Date.now() - t0}: ${msg}`);
   }
 }
