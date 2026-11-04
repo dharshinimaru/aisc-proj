@@ -47,6 +47,38 @@ export interface AgentEvent {
   promptSummary?: string;
 }
 
+// ─── Transcript turns ─────────────────────────────────────────────────
+
+export interface ToolUse {
+  id: string;
+  name: string;
+  input: unknown;
+}
+
+/** Deliberately has no `content`: tool output never crosses a module boundary. */
+export interface ToolResult {
+  toolUseId: string;
+  isError: boolean;
+  /** Permission decision attached to the line (decision + source only). */
+  permission?: { decision: "accept" | "reject"; source: string };
+}
+
+/** One parsed transcript record (canonical shape shared by ingest, engine and privacy). */
+export interface Turn {
+  sessionId: string;
+  uuid: string;
+  timestamp: string; // ISO 8601
+  role: "user" | "assistant";
+  text: string; // raw; must be redacted before it leaves the pipeline
+  toolUses: ToolUse[];
+  toolResults: ToolResult[];
+  isHuman: boolean;
+  /** Assistant record asks the user something (AskUserQuestion call, or text ending in "?"). */
+  isQuestion?: boolean;
+  cwd: string;
+  repo: string;
+}
+
 // ─── Decisions ────────────────────────────────────────────────────────
 
 /** The six core decision types tracked in v0. */

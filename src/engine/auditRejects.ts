@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { findTranscriptFiles, parseTranscriptFile, type Turn } from "../ingest/claudeTranscripts.js";
+import { findTranscriptFiles, parseTranscriptFile, type ParsedTurn as Turn } from "../ingest/claudeTranscripts.js";
 import { extractDecisionsBySession, redactSummary } from "../ingest/decisions.js";
 import type { Decision } from "../shared/schema.js";
 import { createAnthropicLlm } from "./llm.js";

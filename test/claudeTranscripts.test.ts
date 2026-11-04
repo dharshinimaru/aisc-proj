@@ -441,3 +441,16 @@ describe("parseTranscriptText / maxToolResultChars", () => {
     expect(parseTranscriptText(line, { maxToolResultChars: 2000 })[0]?.toolResults[0]?.content).toHaveLength(900);
   });
 });
+
+describe("isQuestion (shared Turn)", () => {
+  const line = (content: unknown) =>
+    JSON.stringify({ type: "assistant", sessionId: "s", uuid: "u", timestamp: "2026-01-01T00:00:00Z", cwd: "/x/repo", message: { content } });
+  it("flags AskUserQuestion and trailing-question text, not plain statements", () => {
+    const ask = parseTranscriptText(line([{ type: "tool_use", id: "1", name: "AskUserQuestion", input: {} }]));
+    const q = parseTranscriptText(line([{ type: "text", text: "Should I proceed?" }]));
+    const st = parseTranscriptText(line([{ type: "text", text: "Done." }]));
+    expect(ask[0]?.isQuestion).toBe(true);
+    expect(q[0]?.isQuestion).toBe(true);
+    expect(st[0]?.isQuestion).toBeUndefined();
+  });
+});

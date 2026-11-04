@@ -1,9 +1,7 @@
 /**
  * Adapter: Track A's parsed transcript `Turn` → Track C's local `TranscriptTurn`.
  *
- * Track A's type lives in the pi-track-a worktree (src/ingest/claudeTranscripts.ts), so it is
- * mirrored structurally here (`TrackATurn`) instead of imported. Keep the two in sync until a
- * canonical type lands in src/shared/schema.ts.
+ * The canonical `Turn` lives in src/shared/schema.ts (`TrackATurn` is an alias).
  *
  * Mapping rules (privacy-first, data minimizing):
  *  - Track A turns are record-level (text + toolUses + toolResults together); ours are flat.
@@ -17,34 +15,14 @@
  *  - Records with no usable content are dropped.
  *  - `index` is the position in the output; call once per session (see `adaptSessions`).
  */
+import type { ToolResult, ToolUse, Turn } from "../../shared/schema.js";
 import { tildify } from "./paths.js";
 import type { TranscriptTurn } from "./types.js";
 
-export interface TrackAToolUse {
-  id: string;
-  name: string;
-  input: unknown;
-}
-
-export interface TrackAToolResult {
-  toolUseId: string;
-  isError: boolean;
-  content?: string;
-  permission?: { decision: "accept" | "reject"; source: string };
-}
-
-export interface TrackATurn {
-  sessionId: string;
-  uuid: string;
-  timestamp: string;
-  role: "user" | "assistant";
-  text: string;
-  toolUses: TrackAToolUse[];
-  toolResults: TrackAToolResult[];
-  isHuman: boolean;
-  cwd: string;
-  repo: string;
-}
+/** Canonical types now live in src/shared/schema.ts; aliases kept for existing callers. */
+export type TrackAToolUse = ToolUse;
+export type TrackAToolResult = ToolResult;
+export type TrackATurn = Turn;
 
 const ASK_TOOL = "AskUserQuestion";
 

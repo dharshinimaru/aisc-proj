@@ -6,33 +6,18 @@
 import { readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import type { ToolResult, ToolUse, Turn } from "../shared/schema.js";
 
-export interface ToolUse {
-  id: string;
-  name: string;
-  input: unknown;
-}
+export type { ToolUse, ToolResult, Turn };
 
-export interface ToolResult {
-  toolUseId: string;
-  isError: boolean;
+/** In-memory parser output: a shared Turn whose tool results also carry capped text. Never persisted. */
+export interface ParsedToolResult extends ToolResult {
   /** tool_result text, capped at 600 chars. In memory only. */
   content?: string;
-  /** Permission decision attached to the line (decision + source only). */
-  permission?: { decision: "accept" | "reject"; source: string };
 }
 
-export interface Turn {
-  sessionId: string;
-  uuid: string;
-  timestamp: string;
-  role: "user" | "assistant";
-  text: string;
-  toolUses: ToolUse[];
-  toolResults: ToolResult[];
-  isHuman: boolean;
-  cwd: string;
-  repo: string;
+export interface ParsedTurn extends Turn {
+  toolResults: ParsedToolResult[];
 }
 
 const SKIP_TYPES = new Set([
@@ -98,7 +83,7 @@ function resultText(c: unknown, max = 600): string {
   return t.slice(0, max);
 }
 
-function parseLine(line: string, maxResult = 600): Turn | null {
+function parseLine(line: string, maxResult = 600): ParsedTurn | null {
   let obj: unknown;
   try {
     obj = JSON.parse(line);
@@ -116,7 +101,7 @@ function parseLine(line: string, maxResult = 600): Turn | null {
 
   let text = "";
   const toolUses: ToolUse[] = [];
-  const toolResults: ToolResult[] = [];
+  const toolResults: ParsedToolResult[] = [];
   if (typeof content === "string") {
     text = content;
   } else if (Array.isArray(content)) {
@@ -155,6 +140,9 @@ function parseLine(line: string, maxResult = 600): Turn | null {
     trimmed.length > 0 &&
     !NON_HUMAN_PREFIXES.some((p) => trimmed.startsWith(p));
 
+  const isQuestion =
+    type === "assistant" && (toolUses.some((u) => u.name === "AskUserQuestion") || /\?\s*$/.test(text));
+
   return {
     sessionId: str(rec.sessionId),
     uuid: str(rec.uuid),
@@ -164,14 +152,15 @@ function parseLine(line: string, maxResult = 600): Turn | null {
     toolUses,
     toolResults,
     isHuman,
+    ...(isQuestion ? { isQuestion: true } : {}),
     cwd,
     repo: cwd ? basename(cwd) : "",
   };
 }
 
-export function parseTranscriptText(text: string, opts: ParseOptions = {}): Turn[] {
+export function parseTranscriptText(text: string, opts: ParseOptions = {}): ParsedTurn[] {
   const maxResult = opts.maxToolResultChars ?? 600;
-  const turns: Turn[] = [];
+  const turns: ParsedTurn[] = [];
   try {
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
@@ -184,7 +173,7 @@ export function parseTranscriptText(text: string, opts: ParseOptions = {}): Turn
   return turns;
 }
 
-export async function parseTranscriptFile(path: string, opts: ParseOptions = {}): Promise<Turn[]> {
+export async function parseTranscriptFile(path: string, opts: ParseOptions = {}): Promise<ParsedTurn[]> {
   try {
     return parseTranscriptText(await readFile(path, "utf8"), opts);
   } catch {

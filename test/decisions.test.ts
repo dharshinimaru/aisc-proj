@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { parseTranscriptText, type Turn } from "../src/ingest/claudeTranscripts.js";
+import { parseTranscriptText, type ParsedTurn as Turn } from "../src/ingest/claudeTranscripts.js";
 import { extractDecisions, extractDecisionsBySession, extractionStats, redactSummary } from "../src/ingest/decisions.js";
 import type { Decision } from "../src/shared/schema.js";
 

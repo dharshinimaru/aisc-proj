@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import type { Decision, DecisionType, Signal } from "../shared/schema.js";
-import type { Turn } from "./claudeTranscripts.js";
+import type { ParsedTurn as Turn } from "./claudeTranscripts.js";
 
 // ─── Redaction ────────────────────────────────────────────────────────
 
