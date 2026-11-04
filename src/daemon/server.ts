@@ -13,6 +13,14 @@ import { formatClaudeCode } from "./format/claudeCode.js";
 import { normalize as normalizeCursor } from "./normalize/cursor.js";
 import { format as formatCursor } from "./format/cursor.js";
 import { buildReinjectContext } from "./contextKeeper.js";
+import {
+  DEFAULT_TIMEOUTS,
+  loadEngine,
+  runEngine,
+  stubHandle,
+  type EngineHandle,
+  type EngineTimeouts,
+} from "./engine.js";
 
 const VERSION = "0.0.1";
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -25,6 +33,19 @@ export interface StartServerOptions {
   store?: Store;
   /** Path for the store when none is injected. Omit for the default path. */
   dbPath?: string;
+  /** Engine `handle`. Omit to load src/engine (falls back to an allow stub). */
+  engine?: EngineHandle;
+  /** Engine deadlines. Defaults: decision events 4s, observe events 300ms. */
+  timeouts?: EngineTimeouts;
+  /** Diagnostics sink. Never receives payloads or prompt text. */
+  log?: (msg: string) => void;
+}
+
+/** What handleEvent needs besides the request and store. */
+export interface HandleDeps {
+  engine?: EngineHandle | Promise<EngineHandle>;
+  timeouts?: EngineTimeouts;
+  log?: (msg: string) => void;
 }
 
 class BodyTooLargeError extends Error {}
@@ -45,16 +66,27 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** SEAM: the engine plugs in here. Watch-only until then. */
-export function decide(_event: AgentEvent): HookAction {
-  return { action: "allow" };
+/** normalize -> engine.handle(event, raw) -> HookAction, with a deadline. Fails open. */
+async function decide(
+  event: AgentEvent,
+  req: EventRequest,
+  deps: HandleDeps,
+): Promise<HookAction> {
+  return runEngine(
+    deps.engine ?? stubHandle,
+    event,
+    req.payload,
+    req.nativeEvent,
+    deps.timeouts ?? DEFAULT_TIMEOUTS,
+    (reason) => deps.log?.(`engine ${reason} event=${req.nativeEvent} kind=${event.kind}`),
+  );
 }
 
 /**
  * Cursor has no compact -> SessionStart path. preCompact sets a persisted flag;
  * the next postToolUse consumes it (exactly once) and injects re-anchoring context.
  */
-function handleCursor(req: EventRequest, store?: Store): EventResponse {
+async function handleCursor(req: EventRequest, store: Store | undefined, deps: HandleDeps): Promise<EventResponse> {
   const event = normalizeCursor(req.nativeEvent, req.payload);
   if (!event) return NOOP;
   try {
@@ -77,7 +109,7 @@ function handleCursor(req: EventRequest, store?: Store): EventResponse {
   } catch {
     consumed = false;
   }
-  if (!consumed) return formatCursor(req.nativeEvent, decide(event));
+  if (!consumed) return formatCursor(req.nativeEvent, await decide(event, req, deps));
 
   let out: EventResponse = NOOP;
   try {
@@ -100,10 +132,14 @@ function handleCursor(req: EventRequest, store?: Store): EventResponse {
 }
 
 /** Never throws; any failure yields an allow no-op. */
-export function handleEvent(req: EventRequest, store?: Store): EventResponse {
+export async function handleEvent(
+  req: EventRequest,
+  store?: Store,
+  deps: HandleDeps = {},
+): Promise<EventResponse> {
   try {
     if (req && req.agent === "cursor" && typeof req.nativeEvent === "string") {
-      return handleCursor(req, store);
+      return await handleCursor(req, store, deps);
     }
     if (!req || req.agent !== "claude_code" || typeof req.nativeEvent !== "string") return NOOP;
     const event = normalizeClaudeCode(req.nativeEvent, req.payload);
@@ -115,7 +151,7 @@ export function handleEvent(req: EventRequest, store?: Store): EventResponse {
     }
     const p = req.payload as Record<string, unknown> | null;
     const stopHookActive = p?.stop_hook_active === true;
-    return formatClaudeCode(req.nativeEvent, decide(event), { stopHookActive });
+    return formatClaudeCode(req.nativeEvent, await decide(event, req, deps), { stopHookActive });
   } catch {
     return NOOP;
   }
@@ -131,6 +167,10 @@ export function startServer(opts: StartServerOptions = {}): Server {
       store = undefined; // run without persistence rather than fail
     }
   }
+
+  const log = opts.log ?? (() => undefined);
+  const engine: EngineHandle | Promise<EngineHandle> = opts.engine ?? loadEngine();
+  const deps: HandleDeps = { engine, timeouts: opts.timeouts, log };
 
   const server = createServer(async (req, res) => {
     try {
@@ -150,7 +190,7 @@ export function startServer(opts: StartServerOptions = {}): Server {
           }
           return send(res, 400, { error: "bad request" });
         }
-        return send(res, 200, handleEvent(parsed, store));
+        return send(res, 200, await handleEvent(parsed, store, deps));
       }
       send(res, 404, { error: "not found" });
     } catch {
