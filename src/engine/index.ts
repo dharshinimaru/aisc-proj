@@ -18,6 +18,7 @@ import { redactSummary } from "../ingest/decisions.js";
 import { createAnthropicLlm, type LlmClient } from "./llm.js";
 import { credentialEscalation } from "./gate.js";
 import { renderContext } from "./contextKeeper.js";
+import { repoFromCwd } from "./repoScope.js";
 import { captureGoal, taskIdFor } from "./taskGoal.js";
 import { doneCheck } from "./stopCheck.js";
 import { labelSession, recordShadow, scoreShadow, shadowId, type ShadowFeatures } from "./shadow.js";
@@ -94,8 +95,11 @@ function shadow(d: EngineDeps, event: AgentEvent, f: ShadowFeatures, agentSummar
   inFlight.add(p);
 }
 
-export async function handle(event: AgentEvent, raw: unknown): Promise<HookAction> {
+export async function handle(rawEvent: AgentEvent, raw: unknown): Promise<HookAction> {
   try {
+    // Repo = git root of the event's cwd (a subdirectory of a repo is that repo).
+    const info = repoFromCwd(rawEvent.cwd, rawEvent.repo);
+    const event: AgentEvent = info.repo ? { ...rawEvent, repo: info.repo } : rawEvent;
     const d = getDeps();
     const input = isObj(raw) ? raw : {};
 
@@ -115,7 +119,7 @@ export async function handle(event: AgentEvent, raw: unknown): Promise<HookActio
 
     switch (event.kind) {
       case "session_start": {
-        const context = renderContext(d.store, event.sessionId, event.repo);
+        const context = renderContext(d.store, event.sessionId, event.repo, info.root);
         return context ? { action: "inject", context } : ALLOW;
       }
       case "prompt_submit": {

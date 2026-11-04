@@ -11,6 +11,7 @@ import type { RedLine, Rule } from "../shared/schema.js";
 import type { Store } from "../daemon/store.js";
 import { redactSummary } from "../ingest/decisions.js";
 import { selectInjectableRules } from "./doneCheck.js";
+import { scopeContext } from "./repoScope.js";
 import { splitGoal, taskIdFor } from "./taskGoal.js";
 
 export const MAX_LINES = 15;
@@ -31,9 +32,11 @@ const ACTION_TEXT: Record<Extract<RedLine, { kind: "action" }>["action"], string
 const describeRedLine = (r: RedLine): string =>
   r.kind === "action" ? (ACTION_TEXT[r.action] ?? "") : `Never touch paths matching ${redactSummary(r.glob, 60)}.`;
 
-export function renderContext(store: Store, sessionId: string, repo?: string): string {
+export function renderContext(store: Store, sessionId: string, repo?: string, root?: string): string {
   const task = store.getTask(taskIdFor(sessionId));
-  const rules: Rule[] = selectInjectableRules(store.listRules({ activeOnly: true }), repo, MAX_RULES);
+  const all = store.listRules({ activeOnly: true });
+  const scope = scopeContext(store, all, { ...(repo ? { repo } : {}), ...(root ? { root } : {}) });
+  const rules: Rule[] = selectInjectableRules(all, repo, MAX_RULES, scope);
   if (!task && rules.length === 0) return ""; // nothing learned yet: inject nothing
 
   const lines: string[] = ["personify — your intent for this work:"];
