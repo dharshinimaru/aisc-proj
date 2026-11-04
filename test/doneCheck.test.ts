@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { DoneCheckDetector, selectActiveRules, type DoneCheckInput } from "../src/engine/doneCheck.js";
+import { DoneCheckDetector, maskSecrets, selectActiveRules, type DoneCheckInput } from "../src/engine/doneCheck.js";
 import { MODELS, type LlmClient } from "../src/engine/llm.js";
 import type { Rule } from "../src/shared/schema.js";
 
@@ -411,5 +411,180 @@ describe("selectActiveRules", () => {
     const rules = Array.from({ length: 10 }, (_, i) => rule({ id: `r-${i}`, timesSeen: i }));
     expect(selectActiveRules(rules)).toHaveLength(8);
     expect(ids(selectActiveRules(rules, undefined, 2))).toEqual(["r-9", "r-8"]);
+  });
+});
+
+// ─── Unredacted mode (offline ceiling test only) ─────────────────────────────
+
+async function promptWithMode(unredacted: boolean | undefined, over: Partial<DoneCheckInput> = {}): Promise<string> {
+  const { llm, complete } = fakeLlm(OK(0.2));
+  await new DoneCheckDetector(llm, { unredacted }).score(input(over), { rules: [] });
+  expect(complete).toHaveBeenCalledTimes(1);
+  return complete.mock.calls[0]![0].user;
+}
+
+describe("DoneCheckDetector: unredacted mode caps", () => {
+  it("goal is capped at 1500 chars when unredacted, 200 by default", async () => {
+    // MIDMARK sits at ~1465: inside the unredacted 1500 cap, outside the default 200 cap.
+    const goal = `HEAD ${"w ".repeat(730)}MIDMARK ${"w ".repeat(900)}TAILMARK`;
+    const un = await promptWithMode(true, { goal });
+    const def = await promptWithMode(false, { goal });
+    expect(un).toContain("MIDMARK");
+    expect(un).not.toContain("TAILMARK");
+    expect(def).not.toContain("MIDMARK");
+    expect(def).not.toContain("TAILMARK");
+    expect(valueOf(un, "Session goal: ").length).toBeLessThanOrEqual(1500);
+  });
+
+  it("agent summary is capped at 4000 chars when unredacted, 400 by default", async () => {
+    // MIDSUM starts at index 3900: inside 4000, outside 400. TAILSUM starts past 5900.
+    const agentSummary = `${"s ".repeat(1950)}MIDSUM ${"s ".repeat(1000)}TAILSUM`;
+    const un = await promptWithMode(true, { agentSummary });
+    const def = await promptWithMode(false, { agentSummary });
+    expect(un).toContain("MIDSUM");
+    expect(un).not.toContain("TAILSUM");
+    expect(def).not.toContain("MIDSUM");
+    expect(def).not.toContain("TAILSUM");
+  });
+
+  it("default summary cap stays at 400 chars", async () => {
+    const agentSummary = `${"s ".repeat(300)}DEFSUMTAIL`; // tail starts at index 600
+    expect(await promptWithMode(true, { agentSummary })).toContain("DEFSUMTAIL");
+    expect(await promptWithMode(undefined, { agentSummary })).not.toContain("DEFSUMTAIL");
+  });
+
+  it("tool result snippets are capped at 2000 chars when unredacted, 160 by default", async () => {
+    // SNIPMID starts at index 1989 (inside 2000); SNIPTAIL starts past 2900.
+    const toolResults = [{ ok: true, snippet: `SNIPHEAD ${"t ".repeat(990)}SNIPMID ${"t ".repeat(500)}SNIPTAIL` }];
+    const un = await promptWithMode(true, { toolResults });
+    const def = await promptWithMode(false, { toolResults });
+    expect(un).toContain("SNIPMID");
+    expect(un).not.toContain("SNIPTAIL");
+    expect(def).not.toContain("SNIPMID");
+    expect(def).not.toContain("SNIPTAIL");
+  });
+
+  it("redirections are capped at 200 chars when unredacted, 80 by default", async () => {
+    // REDIRMID starts at index 129: inside 200, outside 80. REDIRTAIL starts past 250.
+    const redirections = [`REDIRHEAD ${"r ".repeat(60)}REDIRMID ${"r ".repeat(60)}REDIRTAIL`];
+    const un = await promptWithMode(true, { redirections });
+    const def = await promptWithMode(false, { redirections });
+    expect(un).toContain("REDIRHEAD");
+    expect(un).toContain("REDIRMID");
+    expect(un).not.toContain("REDIRTAIL");
+    expect(def).toContain("REDIRHEAD");
+    expect(def).not.toContain("REDIRMID");
+    expect(def).not.toContain("REDIRTAIL");
+  });
+});
+
+describe("DoneCheckDetector: unredacted mode content", () => {
+  it("collapses whitespace and newlines to single spaces", async () => {
+    const p = await promptWithMode(true, { goal: "alpha\n\n   beta\tgamma" });
+    expect(valueOf(p, "Session goal: ")).toBe("alpha beta gamma");
+  });
+
+  it("keeps emails and absolute paths verbatim", async () => {
+    const goal = "Fix the bug reported by lead17@example.test in /Users/alex/work/app/src/index.ts";
+    const p = await promptWithMode(true, { goal });
+    expect(p).toContain("lead17@example.test");
+    expect(p).toContain("/Users/alex/work/app/src/index.ts");
+    expect(p).not.toContain("[email]");
+  });
+
+  it("masks obvious secret formats", async () => {
+    const agentSummary = [
+      "Keys sk-FAKEtestkey0123456789 and ghp_FAKEtestToken0123456789 and AKIAFAKE0000EXAMPLE.",
+      "Set password=hunter2hunter in the env.",
+      "-----BEGIN RSA PRIVATE KEY-----",
+      "MIIFAKEKEYBODY0123456789",
+      "-----END RSA PRIVATE KEY-----",
+    ].join("\n");
+    const p = await promptWithMode(true, { agentSummary });
+    expect(p).not.toContain("sk-FAKE");
+    expect(p).not.toContain("ghp_FAKE");
+    expect(p).not.toContain("AKIAFAKE");
+    expect(p).not.toContain("hunter2");
+    expect(p).not.toContain("MIIFAKEKEYBODY");
+    expect(p).toContain("[key]");
+    expect(p).toContain("password=[redacted]");
+    expect(p).toContain("[private-key]");
+  });
+
+  it("masks secrets in tool results and redirections too", async () => {
+    const secret = "sk-FAKEtoolkey0123456789";
+    const p = await promptWithMode(true, {
+      toolResults: [{ ok: false, snippet: `export KEY=${secret}` }],
+      redirections: [`use token=abc123 not ${secret}`],
+    });
+    expect(p).not.toContain(secret);
+    expect(p).not.toContain("abc123");
+  });
+});
+
+describe("DoneCheckDetector: default mode is unchanged", () => {
+  it("redacts emails and absolute paths as before", async () => {
+    const goal = "Fix the bug reported by lead17@example.test in /Users/alex/work/app/src/index.ts";
+    const p = await promptWithMode(false, { goal });
+    expect(p).toContain("[email]");
+    expect(p).toContain("index.ts");
+    expect(p).not.toContain("lead17@example.test");
+    expect(p).not.toContain("/Users/alex");
+  });
+
+  it("treats an omitted unredacted option the same as false", async () => {
+    const goal = "Fix the bug reported by lead17@example.test";
+    expect(await promptWithMode(undefined, { goal })).toBe(await promptWithMode(false, { goal }));
+  });
+});
+
+describe("maskSecrets", () => {
+  it.each([
+    ["sk- key", "use sk-FAKEtestkey0123456789 now", "use [key] now"],
+    ["pk- key", "pk-FAKEtestkey0123456789", "[key]"],
+    ["rk- key", "rk-FAKEtestkey0123456789", "[key]"],
+    ["ghp_ token", "ghp_FAKEtestToken0123456789", "[key]"],
+    ["github_pat token", "github_patFAKEtoken0123456", "[key]"],
+    ["xoxb- slack token", "xoxb-FAKE0123456789", "[key]"],
+    ["AKIA access key", "AKIAFAKE0000EXAMPLE", "[key]"],
+    ["AIza key", "AIzaFAKE0000EXAMPLEKEY", "[key]"],
+  ])("masks %s", (_label, input, expected) => {
+    expect(maskSecrets(input)).toBe(expected);
+  });
+
+  it("masks a multi-line PEM private key block entirely", () => {
+    const pem = "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIFAKEKEYBODY\nmore\n-----END RSA PRIVATE KEY-----\nafter";
+    const out = maskSecrets(pem);
+    expect(out).toBe("before\n[private-key]\nafter");
+    expect(out).not.toContain("MIIFAKE");
+  });
+
+  it("masks an unterminated PEM block to the end of the text", () => {
+    const out = maskSecrets("head -----BEGIN PRIVATE KEY-----\nMIIFAKEBODY");
+    expect(out).toBe("head [private-key]");
+  });
+
+  it.each([
+    ["password=", "password=hunter2hunter", "password=[redacted]"],
+    ["passwd:", "passwd: hunter2", "passwd=[redacted]"],
+    ["token=", "token=abc123", "token=[redacted]"],
+    ["api_key=", "api_key=abc123", "api_key=[redacted]"],
+    ["api-key:", "api-key: abc123", "api-key=[redacted]"],
+    ["secret:", "secret: abc123", "secret=[redacted]"],
+  ])("masks the value of %s", (_label, input, expected) => {
+    expect(maskSecrets(input)).toBe(expected);
+  });
+
+  it("leaves emails, paths and ordinary text unchanged", () => {
+    const s = "mail lead@example.test about /Users/alex/work/app/src/index.ts, all good";
+    expect(maskSecrets(s)).toBe(s);
+  });
+
+  it("leaves short sk- look-alikes unchanged (under 8 chars after the prefix)", () => {
+    expect(maskSecrets("sk-abc")).toBe("sk-abc");
+  });
+
+  it("returns an empty string for non-string input", () => {
+    expect(maskSecrets(undefined as unknown as string)).toBe("");
   });
 });

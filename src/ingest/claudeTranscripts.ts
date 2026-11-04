@@ -77,7 +77,12 @@ function parsePermission(v: unknown): ToolResult["permission"] | undefined {
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
-function resultText(c: unknown): string {
+export interface ParseOptions {
+  /** Cap on tool_result text per result (default 600). Larger values only for the offline ceiling test. */
+  maxToolResultChars?: number;
+}
+
+function resultText(c: unknown, max = 600): string {
   let t = "";
   if (typeof c === "string") t = c;
   else if (Array.isArray(c)) {
@@ -90,10 +95,10 @@ function resultText(c: unknown): string {
       .filter(Boolean)
       .join("\n");
   }
-  return t.slice(0, 600);
+  return t.slice(0, max);
 }
 
-function parseLine(line: string): Turn | null {
+function parseLine(line: string, maxResult = 600): Turn | null {
   let obj: unknown;
   try {
     obj = JSON.parse(line);
@@ -124,7 +129,7 @@ function parseLine(line: string): Turn | null {
       } else if (block.type === "tool_use") {
         toolUses.push({ id: str(block.id), name: str(block.name), input: block.input });
       } else if (block.type === "tool_result") {
-        const content = resultText(block.content);
+        const content = resultText(block.content, maxResult);
         toolResults.push({
           toolUseId: str(block.tool_use_id),
           isError: block.is_error === true,
@@ -164,12 +169,13 @@ function parseLine(line: string): Turn | null {
   };
 }
 
-export function parseTranscriptText(text: string): Turn[] {
+export function parseTranscriptText(text: string, opts: ParseOptions = {}): Turn[] {
+  const maxResult = opts.maxToolResultChars ?? 600;
   const turns: Turn[] = [];
   try {
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
-      const t = parseLine(line);
+      const t = parseLine(line, maxResult);
       if (t) turns.push(t);
     }
   } catch {
@@ -178,9 +184,9 @@ export function parseTranscriptText(text: string): Turn[] {
   return turns;
 }
 
-export async function parseTranscriptFile(path: string): Promise<Turn[]> {
+export async function parseTranscriptFile(path: string, opts: ParseOptions = {}): Promise<Turn[]> {
   try {
-    return parseTranscriptText(await readFile(path, "utf8"));
+    return parseTranscriptText(await readFile(path, "utf8"), opts);
   } catch {
     return [];
   }

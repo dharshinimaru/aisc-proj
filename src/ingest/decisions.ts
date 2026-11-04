@@ -423,14 +423,32 @@ export interface DecisionExtra {
   userText: string;
 }
 
+/**
+ * Raw (unredacted) per-decision context for the offline CEILING TEST only. IN MEMORY ONLY:
+ * never persist, log, or wire into the daemon/product path.
+ */
+export interface DecisionFull {
+  /** Last non-empty assistant text before the decision's human turn (raw, whitespace-collapsed, <=4000). */
+  agentSummaryFull: string;
+  /** Last <=3 tool results strictly before it, oldest first (raw, whitespace-collapsed, <=2000 each). */
+  toolResultsFull: { ok: boolean; text: string }[];
+  /** First human prompt of the session (raw, whitespace-collapsed, <=1500). */
+  goalFull?: string;
+}
+
+const collapse = (s: string, n: number): string => s.replace(/\s+/g, " ").trim().slice(0, n);
+
 export function extractDecisions(
   turns: Turn[],
-  opts: { userId?: string; contextOut?: Map<string, DecisionExtra> } = {},
+  opts: { userId?: string; contextOut?: Map<string, DecisionExtra>; fullOut?: Map<string, DecisionFull> } = {},
 ): Decision[] {
   const userId = opts.userId ?? "local";
   const out: Decision[] = [];
 
   for (const session of groupBySession(turns)) {
+    const goalFull = opts.fullOut
+      ? collapse(session.find((t) => t.role === "user" && t.isHuman)?.text ?? "", 1500)
+      : "";
     // `since` = assistant blocks seen since the previous human turn
     let since: Block[] = [];
     let open: Block | undefined; // block currently being merged
@@ -454,6 +472,11 @@ export function extractDecisions(
         userText: string,
       ): Pick<Decision, "id" | "userId" | "timestamp" | "source" | "agent" | "chosenBy" | "context"> => ({
         id: ((id) => {
+          opts.fullOut?.set(id, {
+            agentSummaryFull: collapse(lastAgentText, 4000),
+            toolResultsFull: results.map((r) => ({ ok: !r.isError, text: collapse(r.content ?? "", 2000) })),
+            ...(goalFull ? { goalFull } : {}),
+          });
           opts.contextOut?.set(id, {
             recentActions: actions.slice(-5),
             agentSummary: redactSummary(lastAgentText, 400),
@@ -636,17 +659,25 @@ export interface SessionDecisions {
   firstPrompt?: string;
   /** Per decision id: in-memory-only side context (see DecisionExtra); never persist. */
   context: Record<string, DecisionExtra>;
+  /** Only when includeFull was requested: raw context per decision id. See DecisionFull. IN MEMORY ONLY. */
+  full?: Record<string, DecisionFull>;
 }
 
 /**
  * Same extraction as extractDecisions, grouped per session. `startedAt` is the timestamp of the
  * session's first turn. Sorted by startedAt (stable); sessions with no decisions are omitted.
  */
-export function extractDecisionsBySession(turns: Turn[], opts: { userId?: string } = {}): SessionDecisions[] {
+export function extractDecisionsBySession(turns: Turn[], opts: { userId?: string; includeFull?: boolean } = {},
+): SessionDecisions[] {
   const out: SessionDecisions[] = [];
   for (const group of groupBySession(turns)) {
     const contextOut = new Map<string, DecisionExtra>();
-    const decisions = extractDecisions(group, { ...opts, contextOut });
+    const fullOut = opts.includeFull === true ? new Map<string, DecisionFull>() : undefined;
+    const decisions = extractDecisions(group, {
+      ...(opts.userId !== undefined ? { userId: opts.userId } : {}),
+      contextOut,
+      ...(fullOut ? { fullOut } : {}),
+    });
     if (decisions.length === 0) continue;
     const context: Record<string, DecisionExtra> = {};
     for (const d of decisions) {
@@ -654,12 +685,21 @@ export function extractDecisionsBySession(turns: Turn[], opts: { userId?: string
       if (c) context[d.id] = c;
     }
     const firstPrompt = group.find((t) => t.role === "user" && t.isHuman)?.text;
+    let full: Record<string, DecisionFull> | undefined;
+    if (fullOut) {
+      full = {};
+      for (const d of decisions) {
+        const f = fullOut.get(d.id);
+        if (f) full[d.id] = f;
+      }
+    }
     out.push({
       sessionId: group[0]!.sessionId,
       startedAt: group[0]!.timestamp,
       decisions,
       ...(firstPrompt !== undefined ? { firstPrompt } : {}),
       context,
+      ...(full ? { full } : {}),
     });
   }
   return out.sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0));

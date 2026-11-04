@@ -1,4 +1,8 @@
 /**
+ * UNREDACTED MODE (`unredacted: true`) exists solely for the offline ceiling test
+ * (src/engine/ceilingTest.ts). It sends near-raw goal/summary/tool output to the model and must
+ * NEVER be wired into the daemon or any product path. Default behavior is unchanged.
+ *
  * Done check: P(the user's next message, after the agent claims it is done, objects to the
  * RESULT). Sonnet scores it from the goal, redirections, the agent's final summary, and the
  * last tool results.
@@ -29,6 +33,17 @@ export interface DoneCheckScore {
 
 const clamp01 = (n: number): number => (Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0);
 const cut = (s: string, n: number): string => redactSummary(s, n);
+const plain = (s: string, n: number): string => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+
+/** Masks only obvious secret formats (keys, tokens, PEM private keys, password=/token= values). */
+export function maskSecrets(text: string): string {
+  let s = String(text ?? "");
+  s = s.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[private-key]");
+  s = s.replace(/\b(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=[redacted]");
+  s = s.replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, "[key]");
+  s = s.replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat|xox[abprs]|AKIA|AIza)[A-Za-z0-9_-]{8,}/g, "[key]");
+  return s;
+}
 
 const SYSTEM = `You estimate how likely a specific user is to OBJECT to the RESULT of a coding agent's work, right after the agent claims it is done. An objection means the user's next message reports the result is wrong, broken, incomplete, or not what they wanted.
 Output a calibrated probability, not a verdict. Be conservative: most completions are fine. Raise the probability when the claim conflicts with the goal or the user's rules, when tool results show errors or failures that the summary glosses over, or when the claim is unverified or overreaching.
@@ -36,11 +51,13 @@ Respond with ONLY JSON: {"p_object": <number 0..1>, "objection": "<one sentence:
 
 export class DoneCheckDetector {
   private readonly rethrow: boolean;
+  private readonly unredacted: boolean;
   constructor(
     private readonly llm: LlmClient,
-    opts: { rethrow?: boolean } = {},
+    opts: { rethrow?: boolean; unredacted?: boolean } = {},
   ) {
     this.rethrow = opts.rethrow === true;
+    this.unredacted = opts.unredacted === true;
   }
 
   async score(input: DoneCheckInput, evidence: { rules: Rule[] }): Promise<DoneCheckScore> {
@@ -50,7 +67,7 @@ export class DoneCheckDetector {
       text = await this.llm.complete({
         model: MODELS.sonnet,
         system: SYSTEM,
-        user: buildPrompt(input, evidence.rules),
+        user: buildPrompt(input, evidence.rules, this.unredacted),
         maxTokens: 500,
       });
     } catch (err) {
@@ -79,19 +96,23 @@ export class DoneCheckDetector {
   }
 }
 
-function buildPrompt(input: DoneCheckInput, rules: Rule[]): string {
+function buildPrompt(input: DoneCheckInput, rules: Rule[], unredacted = false): string {
+  const cut = unredacted
+    ? (s: string, n: number): string => plain(maskSecrets(s), n)
+    : (s: string, n: number): string => redactSummary(s, n);
+  const [capGoal, capSummary, capTool, capRedir] = unredacted ? [1500, 4000, 2000, 200] : [200, 400, 160, 80];
   const lines: string[] = [];
-  lines.push(`Session goal: ${cut(input.goal || "unknown goal", 200)}`);
+  lines.push(`Session goal: ${cut(input.goal || "unknown goal", capGoal)}`);
   const redirs = input.redirections.slice(-3);
   if (redirs.length) {
     lines.push("Redirections the user already gave this session:");
-    for (const r of redirs) lines.push(`- ${cut(r, 80)}`);
+    for (const r of redirs) lines.push(`- ${cut(r, capRedir)}`);
   }
-  lines.push(`Agent's final summary / done claim: ${cut(input.agentSummary || "(none)", 400)}`);
+  lines.push(`Agent's final summary / done claim: ${cut(input.agentSummary || "(none)", capSummary)}`);
   const results = input.toolResults.slice(-3);
   if (results.length) {
     lines.push("Last tool results (oldest first):");
-    for (const r of results) lines.push(`- ${r.ok ? "OK" : "ERROR"}: ${cut(r.snippet, 160)}`);
+    for (const r of results) lines.push(`- ${r.ok ? "OK" : "ERROR"}: ${cut(r.snippet, capTool)}`);
   }
   const c = input.context;
   lines.push(

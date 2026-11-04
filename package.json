@@ -21,7 +21,8 @@
     "backtest": "tsx src/engine/backtestCli.ts",
     "backtest:detect": "tsx src/engine/backtestDetectCli.ts",
     "backtest:verdict": "tsx src/engine/backtestVerdictCli.ts",
-    "audit:rejects": "tsx src/engine/auditRejects.ts"
+    "audit:rejects": "tsx src/engine/auditRejects.ts",
+    "ceiling": "tsx src/engine/ceilingCli.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

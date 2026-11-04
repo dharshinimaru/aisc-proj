@@ -379,3 +379,65 @@ describe("parseTranscriptText / continuation and command boilerplate", () => {
     expect(turns[0]?.isHuman).toBe(false);
   });
 });
+
+// ─── maxToolResultChars (default 600; larger only for the offline ceiling test) ──
+
+describe("parseTranscriptText / maxToolResultChars", () => {
+  const resultLine = (content: string): string =>
+    JSON.stringify({
+      type: "user",
+      sessionId: SESSION_ID,
+      uuid: "cap-1",
+      timestamp: "2026-01-01T00:00:00.000Z",
+      cwd: CWD,
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t-cap", content }] },
+    });
+  const contentOf = (text: string, opts?: Parameters<typeof parseTranscriptText>[1]): string | undefined =>
+    parseTranscriptText(resultLine(text), opts)[0]?.toolResults[0]?.content;
+
+  it("caps tool_result content at 600 chars by default", () => {
+    expect(contentOf("a".repeat(700))).toHaveLength(600);
+    expect(contentOf("a".repeat(700), {})).toHaveLength(600);
+  });
+
+  it("keeps content of exactly the default cap unchanged", () => {
+    expect(contentOf("b".repeat(600))).toBe("b".repeat(600));
+  });
+
+  it("raises the cap to 2000 chars when maxToolResultChars is 2000", () => {
+    expect(contentOf("c".repeat(1500), { maxToolResultChars: 2000 })).toHaveLength(1500);
+    expect(contentOf("c".repeat(2500), { maxToolResultChars: 2000 })).toHaveLength(2000);
+  });
+
+  it("still caps at 600 when a larger value is not requested, even for long input", () => {
+    expect(contentOf("c".repeat(1500))).toHaveLength(600);
+  });
+
+  it("leaves content shorter than the cap untouched, with or without the option", () => {
+    const short = "short result text: 3 tests passed";
+    expect(contentOf(short)).toBe(short);
+    expect(contentOf(short, { maxToolResultChars: 2000 })).toBe(short);
+  });
+
+  it("keeps the head of the content when truncating", () => {
+    const text = `HEAD-MARK ${"x".repeat(1000)}`;
+    expect(contentOf(text, { maxToolResultChars: 2000 })?.startsWith("HEAD-MARK")).toBe(true);
+    expect(contentOf(text)?.startsWith("HEAD-MARK")).toBe(true);
+  });
+
+  it("applies the cap to array-form tool_result content too", () => {
+    const line = JSON.stringify({
+      type: "user",
+      sessionId: SESSION_ID,
+      uuid: "cap-2",
+      timestamp: "2026-01-01T00:00:00.000Z",
+      cwd: CWD,
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "t-arr", content: [{ type: "text", text: "d".repeat(900) }] }],
+      },
+    });
+    expect(parseTranscriptText(line)[0]?.toolResults[0]?.content).toHaveLength(600);
+    expect(parseTranscriptText(line, { maxToolResultChars: 2000 })[0]?.toolResults[0]?.content).toHaveLength(900);
+  });
+});

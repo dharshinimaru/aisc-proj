@@ -1377,3 +1377,153 @@ describe("extractDecisions / type depends only on agent-side text", () => {
     });
   });
 });
+
+// ─── includeFull: raw per-decision context (offline ceiling test only) ───────
+
+describe("extractDecisionsBySession / includeFull (ceiling test only)", () => {
+  const fullOf = (turns: Turn[], uuid: string) => {
+    const [s] = extractDecisionsBySession(turns, { includeFull: true });
+    const id = sha1(`${SESSION}:${uuid}`);
+    return { s, id, f: s?.full?.[id] };
+  };
+
+  describe("without includeFull", () => {
+    it("has no `full` field on any session", () => {
+      const turns = [
+        human("n-h1", "Add a cache for lookups"),
+        assistant("n-a1", "Cache layer is done.", [edit("n-e1", "/x/src/cache.ts")]),
+        human("n-h2", "ok"),
+      ];
+      const sessions = extractDecisionsBySession(turns);
+      expect(sessions.length).toBeGreaterThan(0);
+      for (const s of sessions) {
+        expect(s).not.toHaveProperty("full");
+        expect(Object.keys(s)).not.toContain("full");
+      }
+    });
+
+    it("retains no raw text beyond the redacted caps (summary 400, tool snippet 160)", () => {
+      const turns = [
+        human("n-h1", "Add a cache for lookups"),
+        assistant("n-a1", `${"s ".repeat(300)}SUMTAIL-n done.`, [edit("n-e1", "/x/src/cache.ts")]),
+        toolResultTurn("n-r1", "n-e1", `${"t ".repeat(200)}TOOLTAIL-n`),
+        human("n-h2", "ok"),
+      ];
+      const sessions = extractDecisionsBySession(turns);
+      // firstPrompt is the pre-existing in-memory field and is excluded from this check.
+      const { firstPrompt: _omit, ...rest } = sessions[0]!;
+      const serialized = JSON.stringify(rest);
+      expect(serialized).not.toContain("SUMTAIL-n");
+      expect(serialized).not.toContain("TOOLTAIL-n");
+    });
+
+    it("produces the same decisions and context as the full variant", () => {
+      const turns = [
+        human("n-h1", "Add a cache for lookups"),
+        assistant("n-a1", "Cache layer is done.", [edit("n-e1", "/x/src/cache.ts")]),
+        toolResultTurn("n-r1", "n-e1", "ok"),
+        human("n-h2", "ok"),
+      ];
+      const plain = extractDecisionsBySession(turns);
+      const full = extractDecisionsBySession(turns, { includeFull: true });
+      expect(plain.map((s) => s.decisions)).toEqual(full.map((s) => s.decisions));
+      expect(plain.map((s) => s.context)).toEqual(full.map((s) => s.context));
+    });
+  });
+
+  describe("with includeFull", () => {
+    it("agentSummaryFull is the raw last assistant text, whitespace-collapsed, capped at 4000", () => {
+      const text = `Line one. Edited /Users/alex/work/app/src/cache.ts, mailed dev@example.test.\n\n${"w ".repeat(750)}MIDFULL-n ${"w ".repeat(2500)}FULLTAIL-n`;
+      const turns = [
+        human("f-h1", "Add a cache for lookups"),
+        assistant("f-a1", text, [edit("f-e1", "/x/src/cache.ts")]),
+        human("f-h2", "ok"),
+      ];
+      const { f } = fullOf(turns, "f-h2");
+      expect(f).toBeDefined();
+      const s = f!.agentSummaryFull;
+      expect(s.length).toBeLessThanOrEqual(4000);
+      expect(s).not.toMatch(/[\r\n\t]/);
+      expect(s.startsWith("Line one. Edited /Users/alex/work/app/src/cache.ts, mailed dev@example.test.")).toBe(true);
+      expect(s).toContain("MIDFULL-n"); // inside the 4000 cap
+      expect(s).not.toContain("FULLTAIL-n"); // beyond the cap
+    });
+
+    it("toolResultsFull keeps the last 3 results before the turn, oldest first, with ok = !isError", () => {
+      const turns = [
+        human("f-h1", "Add a cache for lookups"),
+        assistant("f-a1", "Editing one.", [edit("f-e1", "/x/src/one.ts")]),
+        toolResultTurn("f-r1", "f-e1", "R1-old"),
+        assistant("f-a2", "Editing two.", [edit("f-e2", "/x/src/two.ts")]),
+        toolResultTurn("f-r2", "f-e2", `R2-err ${"x ".repeat(1500)}`, true),
+        assistant("f-a3", "Running.", [bash("f-e3", "npm run build")]),
+        toolResultTurn("f-r3", "f-e3", "R3-ok"),
+        assistant("f-a4", "Testing.", [bash("f-e4", "npm test")]),
+        toolResultTurn("f-r4", "f-e4", "R4-ok"),
+        human("f-h2", "ok"),
+      ];
+      const { f } = fullOf(turns, "f-h2");
+      expect(f).toBeDefined();
+      expect(f!.toolResultsFull).toHaveLength(3);
+      expect(f!.toolResultsFull.map((r) => r.ok)).toEqual([false, true, true]);
+      expect(f!.toolResultsFull[0]!.text.startsWith("R2-err")).toBe(true);
+      expect(f!.toolResultsFull[0]!.text.length).toBe(2000);
+      expect(f!.toolResultsFull.map((r) => r.text.slice(0, 6))).toEqual(["R2-err", "R3-ok", "R4-ok"]);
+    });
+
+    it("goalFull is the first human prompt, whitespace-collapsed, capped at 1500", () => {
+      const turns = [
+        human("g-h1", `Please    fix\n\nthe   bug ${"p ".repeat(1000)}GOALTAIL-g`),
+        assistant("g-a1", "Fixing.", [edit("g-e1", "/x/src/bug.ts")]),
+        human("g-h2", "ok"),
+      ];
+      const { f } = fullOf(turns, "g-h2");
+      expect(f?.goalFull).toBeDefined();
+      expect(f!.goalFull!.length).toBeLessThanOrEqual(1500);
+      expect(f!.goalFull!.startsWith("Please fix the bug")).toBe(true);
+      expect(f!.goalFull).not.toContain("GOALTAIL-g");
+    });
+
+    it("keeps emails and paths verbatim (raw, not redacted)", () => {
+      const turns = [
+        human("v-h1", "Fix the cache for dev@example.test in /Users/alex/work/app/src/cache.ts"),
+        assistant("v-a1", "Done.", [edit("v-e1", "/x/src/cache.ts")]),
+        human("v-h2", "ok"),
+      ];
+      const { f } = fullOf(turns, "v-h2");
+      expect(f!.goalFull).toContain("dev@example.test");
+      expect(f!.goalFull).toContain("/Users/alex/work/app/src/cache.ts");
+      expect(f!.agentSummaryFull).toBe("Done.");
+    });
+
+    it("has an entry for exactly the decision ids, and does not alter decisions or context", () => {
+      const turns = [
+        human("k-h1", "Add a cache"),
+        assistant("k-a1", "Editing.", [edit("k-e1", "/x/src/cache.ts")]),
+        human("k-h2", "ok"),
+        assistant("k-a2", "Running.", [bash("k-e2", "npm test")]),
+        human("k-h3", "no"),
+      ];
+      const [s] = extractDecisionsBySession(turns, { includeFull: true });
+      expect(Object.keys(s!.full!).sort()).toEqual(s!.decisions.map((d) => d.id).sort());
+      const [plain] = extractDecisionsBySession(turns);
+      expect(s!.decisions).toEqual(plain!.decisions);
+      expect(s!.context).toEqual(plain!.context);
+    });
+
+    it("flattening per-session decisions still equals extractDecisions", () => {
+      const turns = [
+        human("q-h1", "Add a cache"),
+        assistant("q-a1", "Editing.", [edit("q-e1", "/x/src/cache.ts")]),
+        toolResultTurn("q-r1", "q-e1", "ok"),
+        human("q-h2", "ok"),
+        assistant("q-a2", "Running.", [bash("q-e2", "npm test")]),
+        toolResultTurn("q-r2", "q-e2", "fail", true),
+        human("q-h3", "no"),
+      ];
+      const flat = extractDecisionsBySession(turns, { includeFull: true }).flatMap((s) => s.decisions);
+      expect(flat).toEqual(extractDecisions(turns));
+      expect(flat).toEqual(extractDecisionsBySession(turns).flatMap((s) => s.decisions));
+    });
+  });
+});
