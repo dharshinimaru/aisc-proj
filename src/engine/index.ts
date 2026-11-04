@@ -132,7 +132,7 @@ export async function handle(event: AgentEvent, raw: unknown): Promise<HookActio
         shadow(
           d,
           event,
-          features(d, event, { stopHookActive, blocked: action.action === "deny" }),
+          features(d, event, { stopHookActive, blocked: action.action === "deny", isAsk }),
           msg === undefined ? undefined : redactSummary(msg, 400),
         );
         return action;

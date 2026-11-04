@@ -38,6 +38,8 @@ export interface ShadowFeatures {
   redLine?: string;
   stopHookActive?: boolean;
   blocked?: boolean;
+  /** Stop where the agent's last message was a question, not a done claim. */
+  isAsk?: boolean;
   activeRules: number;
   hasGoal: boolean;
 }
@@ -51,6 +53,7 @@ function tags(event: AgentEvent, f: ShadowFeatures, scored: boolean, source: str
   t.push(`red_line=${f.redLine ?? "none"}`);
   if (f.stopHookActive !== undefined) t.push(`stop_hook_active=${f.stopHookActive ? 1 : 0}`);
   if (f.blocked !== undefined) t.push(`blocked=${f.blocked ? 1 : 0}`);
+  if (f.isAsk) t.push("ask=1");
   return t;
 }
 
