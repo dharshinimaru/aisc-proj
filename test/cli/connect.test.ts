@@ -94,7 +94,18 @@ describe("connect step", () => {
     seedClaude();
     const io = scriptedPrompter(["y"]);
     await connectStep(io, t.env, { claude_code: true, cursor: false, codex: false }, fakeDaemon([]), "");
-    expect(io.out.join("\n")).toContain("not on your PATH");
+    expect(io.out.join("\n")).toContain("run npm link in the personify repo");
+  });
+
+  it("stays quiet about PATH when personify-hook is present", async () => {
+    t = tempHome();
+    seedClaude();
+    const bin = `${t.home}/bin`;
+    mkdirSync(bin);
+    writeFileSync(`${bin}/personify-hook`, "#!/bin/sh\n", { mode: 0o755 });
+    const io = scriptedPrompter(["n"]);
+    await connectStep(io, t.env, { claude_code: true, cursor: false, codex: false }, fakeDaemon([]), bin);
+    expect(io.out.join("\n")).not.toContain("npm link");
   });
 
   it("says so when no agent is installed", async () => {

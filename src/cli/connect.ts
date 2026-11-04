@@ -107,6 +107,11 @@ export async function connectStep(
   }
   io.print("  Personify adds hook entries to your agent config. Your other settings are kept, and the");
   io.print("  original file is backed up first. Nothing is modified unless you say yes.");
+  if (!onPath("personify-hook", pathVar)) {
+    io.print();
+    io.print("  `personify-hook` is not on your PATH, so the hooks can't run yet (they fail open: your");
+    io.print("  agent keeps working). Fix: run npm link in the personify repo.");
+  }
   for (const t of targets) {
     io.print();
     io.print(`  ${t.label}: will modify ${tildify(t.path, env.home)}`);
@@ -131,10 +136,6 @@ export async function connectStep(
     io.print("  No agent connected, so the daemon was not started.");
     result.daemon = "skipped";
     return result;
-  }
-  if (!onPath("personify-hook", pathVar)) {
-    io.print("  Note: `personify-hook` is not on your PATH yet. The hooks fail open (your agent keeps");
-    io.print("  working) but will do nothing until it is. From this repo: `npm run build && npm link`.");
   }
   const d = await daemon.start(env);
   if (d.alreadyRunning) {
