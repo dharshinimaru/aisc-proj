@@ -29,6 +29,8 @@ export interface Detection {
   nonRepoTranscripts: number;
   /** Transcripts with no readable working directory. */
   unknownTranscripts: number;
+  /** Transcript → git root mapping, reused by the scan so headers are not re-read. */
+  mapped: TranscriptRepo[];
 }
 
 export function findGitRoot(dir: string): string | undefined {
@@ -113,6 +115,7 @@ export async function detect(env: CliEnv, audit: AuditLog): Promise<Detection> {
     repos,
     nonRepoTranscripts: nonRepo,
     unknownTranscripts: unknown,
+    mapped,
   };
 }
 
