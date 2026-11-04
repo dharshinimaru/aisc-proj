@@ -163,7 +163,7 @@ export interface DriftEvent {
 }
 
 export type RedLine =
-  | { kind: "action"; action: "delete_files" | "force_push" | "rewrite_history" | "db_migration" | "add_dependency" }
+  | { kind: "action"; action: "delete_files" | "force_push" | "rewrite_history" | "db_migration" | "add_dependency" | "credential_access" }
   | { kind: "path"; glob: string };
 
 // ─── Calibration and autonomy ─────────────────────────────────────────

@@ -57,7 +57,7 @@ describe("personify init", () => {
     const store = openStore(t.env.dbPath);
     const s = store.getSettings("local")!;
     expect(s.includedRepos).toEqual([repo]);
-    expect(s.redLines).toEqual([{ kind: "action", action: "delete_files" }]);
+    expect(s.redLines).toEqual([{ kind: "action", action: "credential_access" }, { kind: "action", action: "delete_files" }]);
     expect(s.shareAnonymousDecisions).toBe(false);
     const learned = store.listRules();
     expect(learned.every((x) => x.confirmedByUser)).toBe(true);
@@ -133,6 +133,20 @@ describe("personify init", () => {
     await runInit({ io: scriptedPrompter(["y", "1", "", "", "n"]), env: t.env, daemon: daemon([]), llm: () => llm, pathVar: "" });
     const again = openStore(t.env.dbPath);
     expect(again.listAutonomy().find((a) => a.decisionType === "scope")?.mode).toBe("auto");
+    again.close();
+  });
+
+  it("a re-run cannot drop the credential red line", async () => {
+    t = tempHome();
+    seed();
+    await runInit({ io: scriptedPrompter(["y", "1", "", "", "n"]), env: t.env, daemon: daemon([]), llm: () => llm, pathVar: "" });
+    const store = openStore(t.env.dbPath);
+    const cur = store.getSettings("local")!;
+    store.saveSettings({ ...cur, redLines: [] }); // simulate a tampered/older settings row
+    store.close();
+    await runInit({ io: scriptedPrompter(["y", "1", "", "", "n"]), env: t.env, daemon: daemon([]), llm: () => llm, pathVar: "" });
+    const again = openStore(t.env.dbPath);
+    expect(again.getSettings("local")!.redLines[0]).toEqual({ kind: "action", action: "credential_access" });
     again.close();
   });
 

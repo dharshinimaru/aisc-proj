@@ -1,9 +1,9 @@
 /**
  * Step 5: red lines checklist. Red lines always escalate to the user, never auto-answer.
  *
- * Credential access is pre-checked and LOCKED: the engine gate (src/engine/redLines.ts)
- * enforces it unconditionally, so offering to uncheck it would be a lie. The shared RedLine
- * type has no credential kind, so it is not persisted; it is shown for transparency.
+ * Credential access is pre-checked and LOCKED: it cannot be unchecked, and it is always
+ * saved as the first red line ({kind:"action", action:"credential_access"}). The engine gate
+ * (src/engine/redLines.ts) enforces it unconditionally as well.
  */
 import type { RedLine } from "../shared/schema.js";
 import type { Prompter } from "./io.js";
@@ -16,6 +16,13 @@ export interface RedLineChoice {
   action: ActionLine;
   /** Pre-checked in the UI. */
   defaultOn: boolean;
+}
+
+export const CREDENTIAL_LINE: RedLine = { kind: "action", action: "credential_access" };
+
+/** Credential access first, exactly once, whatever else is in `lines`. */
+export function withCredentialLine(lines: RedLine[]): RedLine[] {
+  return [CREDENTIAL_LINE, ...lines.filter((l) => !(l.kind === "action" && l.action === "credential_access"))];
 }
 
 export const REDLINE_CHOICES: RedLineChoice[] = [
@@ -65,11 +72,13 @@ export async function redLinesStep(io: Prompter): Promise<RedLine[]> {
       if (!lines.some((l) => l.kind === "path" && l.glob === g)) lines.push({ kind: "path", glob: g });
     }
   }
-  io.print(`  Red lines set: credential access${lines.length ? ", " + lines.map(describeRedLine).join(", ") : ""}.`);
-  return lines;
+  const all = withCredentialLine(lines);
+  io.print(`  Red lines set: ${all.map(describeRedLine).join(", ")}.`);
+  return all;
 }
 
 export function describeRedLine(l: RedLine): string {
   if (l.kind === "path") return `path ${l.glob}`;
+  if (l.action === "credential_access") return "credential access (always on)";
   return l.action.replace(/_/g, " ");
 }

@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { openStore } from "../daemon/store.js";
 import { tildify } from "../ingest/privacy/paths.js";
-import { describeRedLine } from "./redlines.js";
+import { describeRedLine, withCredentialLine } from "./redlines.js";
 import { DECISION_TYPES, USER_ID } from "./init.js";
 import type { CliEnv } from "./env.js";
 import { realDaemon, type DaemonControl } from "./daemonControl.js";
@@ -49,7 +49,7 @@ export async function statusLines(env: CliEnv, daemon: DaemonControl = realDaemo
     }
 
     lines.push("", "  Red lines");
-    lines.push("    credential access (always on)" + (settings?.redLines.length ? ", " + settings.redLines.map(describeRedLine).join(", ") : ""));
+    lines.push("    " + withCredentialLine(settings?.redLines ?? []).map(describeRedLine).join(", "));
     lines.push("", `  Data: ${tildify(env.personifyDir, env.home)} (local only). Audit log: ${tildify(env.auditPath, env.home)}`);
   } finally {
     store.close();

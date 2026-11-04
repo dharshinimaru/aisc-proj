@@ -14,7 +14,7 @@ import { realDaemon, type DaemonControl } from "./daemonControl.js";
 import { detect, renderDetection } from "./detect.js";
 import type { CliEnv } from "./env.js";
 import type { Prompter } from "./io.js";
-import { redLinesStep } from "./redlines.js";
+import { redLinesStep, withCredentialLine } from "./redlines.js";
 import { pushbackPatterns, renderPushback, reviewRules } from "./review.js";
 import { persistLearned, renderScan, scan } from "./scan.js";
 
@@ -60,7 +60,7 @@ export function buildSettings(existing: UserSettings | undefined, redLines: RedL
     userId: USER_ID,
     confidenceThreshold: existing?.confidenceThreshold ?? 0.9,
     preferAskOverGuess: existing?.preferAskOverGuess ?? true,
-    redLines,
+    redLines: withCredentialLine(redLines), // locked: can't be dropped, even by a re-run
     escalation: existing?.escalation ?? { desktop: true },
     shareAnonymousDecisions: existing?.shareAnonymousDecisions ?? false,
     includedRepos,

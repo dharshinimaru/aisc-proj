@@ -32,7 +32,7 @@ describe("status", () => {
     t = tempHome();
     const store = openStore(t.env.dbPath);
     ensureShadowMode(store);
-    store.saveSettings({ userId: "local", confidenceThreshold: 0.9, preferAskOverGuess: true, redLines: [{ kind: "action", action: "force_push" }], escalation: { desktop: true }, shareAnonymousDecisions: false, includedRepos: ["/r"] });
+    store.saveSettings({ userId: "local", confidenceThreshold: 0.9, preferAskOverGuess: true, redLines: [{ kind: "action", action: "credential_access" }, { kind: "action", action: "force_push" }], escalation: { desktop: true }, shareAnonymousDecisions: false, includedRepos: ["/r"] });
     store.upsertRule({ id: "r1", text: "x", decisionType: "scope", scope: { kind: "global" }, timesSeen: 3, strength: "strong", lastSeen: "2026-01-01T00:00:00Z", sourceDecisionIds: [], confirmedByUser: true, active: true });
     store.upsertDecision(dec("d1", { source: "history" }));
     store.close();
