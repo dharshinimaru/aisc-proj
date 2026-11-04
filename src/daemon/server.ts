@@ -12,6 +12,7 @@ import { normalizeClaudeCode } from "./normalize/claudeCode.js";
 import { formatClaudeCode } from "./format/claudeCode.js";
 import { normalize as normalizeCursor } from "./normalize/cursor.js";
 import { format as formatCursor } from "./format/cursor.js";
+import { acquirePidfile, removePidfile } from "./lifecycle.js";
 import { escalate, type Notifier } from "./escalate.js";
 import { buildReinjectContext } from "./contextKeeper.js";
 import {
@@ -228,6 +229,29 @@ export function startServer(opts: StartServerOptions = {}): Server {
 
 const isEntry = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
 if (isEntry) {
-  startServer();
-  console.error(`personify daemon listening on 127.0.0.1:${process.env.PERSONIFY_PORT ?? DEFAULT_PORT}`);
+  const stamp = (m: string) => console.error(`${new Date().toISOString()} ${m}`);
+  const port = Number(process.env.PERSONIFY_PORT ?? DEFAULT_PORT);
+  try {
+    acquirePidfile();
+  } catch (e) {
+    stamp(`not starting: ${(e as Error).message}`);
+    process.exit(1);
+  }
+  const server = startServer({ port, log: stamp });
+  server.on("listening", () => stamp(`listening on 127.0.0.1:${port} pid=${process.pid}`));
+  server.on("error", (e) => {
+    stamp(`server error: ${(e as Error).message}`);
+    removePidfile(process.pid);
+    process.exit(1);
+  });
+  const shutdown = (sig: string) => {
+    stamp(`${sig} received, shutting down`);
+    removePidfile(process.pid);
+    server.closeAllConnections();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("exit", () => removePidfile(process.pid));
 }
