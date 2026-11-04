@@ -43,14 +43,14 @@ function seed() {
   store.upsertDecision(src("p2", "Propel-Project"));
   store.upsertDecision(src("t1", "TWIN"));
   const rules = [
-    rule("generic", { text: "Ask before staging with git add", decisionType: "ask_or_proceed" }),
-    rule("mine", { text: "Run the simulator tests", scope: { kind: "repo", repo: "TWIN" } }),
-    rule("other-scope", { text: "Proceed on read-only commands", scope: { kind: "repo", repo: "Propel-Project" } }),
-    rule("names-other", { text: "In Propel-Project, redirect scripted Bash actions", sourceDecisionIds: [] }),
-    rule("npm", { text: "Use npm commands (npm test, npm run) for scripts" }),
-    rule("one-repo-habit", { text: "Check before creating pull requests", sourceDecisionIds: ["p1", "p2"] }),
-    rule("mixed-sources", { text: "Prefer small diffs", sourceDecisionIds: ["p1", "t1"] }),
-    rule("unresolvable", { text: "Keep summaries short", sourceDecisionIds: ["gone"] }),
+    rule("generic", { decisionType: "ask_or_proceed", text: "Ask before staging with git add", decisionType: "ask_or_proceed" }),
+    rule("mine", { decisionType: "ask_or_proceed", text: "Run the simulator tests", scope: { kind: "repo", repo: "TWIN" } }),
+    rule("other-scope", { decisionType: "ask_or_proceed", text: "Proceed on read-only commands", scope: { kind: "repo", repo: "Propel-Project" } }),
+    rule("names-other", { decisionType: "ask_or_proceed", text: "In Propel-Project, redirect scripted Bash actions", sourceDecisionIds: [] }),
+    rule("npm", { decisionType: "ask_or_proceed", text: "Use npm commands (npm test, npm run) for scripts" }),
+    rule("one-repo-habit", { decisionType: "ask_or_proceed", text: "Check before creating pull requests", sourceDecisionIds: ["p1", "p2"] }),
+    rule("mixed-sources", { decisionType: "ask_or_proceed", text: "Prefer small diffs", sourceDecisionIds: ["p1", "t1"] }),
+    rule("unresolvable", { decisionType: "ask_or_proceed", text: "Keep summaries short", sourceDecisionIds: ["gone"] }),
   ];
   for (const r of rules) store.upsertRule(r);
 }

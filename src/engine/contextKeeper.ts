@@ -1,6 +1,6 @@
 /**
  * [7] Context keeper: renders the text injected on session_start (startup/resume/clear/compact).
- * At most MAX_LINES lines: task goal (+ redirections), top active rules, red lines.
+ * At most MAX_LINES lines: task goal (+ redirections), top active non-done_ness rules, red lines.
  *
  * The task is persisted by captureGoal on prompt_submit, so there is nothing to snapshot on
  * pre_compact; `snapshot` is a deliberate no-op. Output is built only from stored Task goals
@@ -36,7 +36,10 @@ export function renderContext(store: Store, sessionId: string, repo?: string, ro
   const task = store.getTask(taskIdFor(sessionId));
   const all = store.listRules({ activeOnly: true });
   const scope = scopeContext(store, all, { ...(repo ? { repo } : {}), ...(root ? { root } : {}) });
-  const rules: Rule[] = selectInjectableRules(all, repo, MAX_RULES, scope);
+  // done_ness verification rules belong to the done-check only; never inject them up front.
+  const rules: Rule[] = selectInjectableRules(all, repo, Number.MAX_SAFE_INTEGER, scope)
+    .filter((r) => r.decisionType !== "done_ness")
+    .slice(0, MAX_RULES);
   if (!task && rules.length === 0) return ""; // nothing learned yet: inject nothing
 
   const lines: string[] = ["personify — your intent for this work:"];

@@ -20,8 +20,8 @@ describe("context keeper render", () => {
     const store = openStore(":memory:");
     captureGoal(store, ev("prompt_submit"), "Build the onboarding flow");
     captureGoal(store, ev("prompt_submit"), "No use the existing form");
-    store.upsertRule(rule("a", { text: "Verify end to end", timesSeen: 5 }));
-    store.upsertRule(rule("b", { text: "Never add deps", decisionType: "library_choice", timesSeen: 9 }));
+    store.upsertRule(rule("a", { decisionType: "ask_or_proceed", text: "Verify end to end", timesSeen: 5 }));
+    store.upsertRule(rule("b", { decisionType: "ask_or_proceed", text: "Never add deps", decisionType: "library_choice", timesSeen: 9 }));
     store.saveSettings(settings([{ kind: "action", action: "force_push" }, { kind: "path", glob: "infra/**" }]));
     const out = await new EngineContextKeeper(store).render("s1", "app");
     expect(out).toContain("Task goal: Build the onboarding flow");
@@ -37,7 +37,7 @@ describe("context keeper render", () => {
     const store = openStore(":memory:");
     captureGoal(store, ev("prompt_submit"), "Goal here now");
     for (let i = 0; i < 4; i++) captureGoal(store, ev("prompt_submit"), `Redirect number ${i} please`);
-    for (let i = 0; i < 12; i++) store.upsertRule(rule(`r${i}`, { text: `rule text ${i}`, timesSeen: i }));
+    for (let i = 0; i < 12; i++) store.upsertRule(rule(`r${i}`, { decisionType: "ask_or_proceed", text: `rule text ${i}`, timesSeen: i }));
     store.saveSettings(
       settings(["delete_files", "force_push", "rewrite_history", "db_migration", "add_dependency"].map((action) => ({ kind: "action", action }) as never)),
     );
@@ -48,9 +48,9 @@ describe("context keeper render", () => {
 
   it("skips inactive and other-repo rules", () => {
     const store = openStore(":memory:");
-    store.upsertRule(rule("off", { text: "inactive one", active: false }));
-    store.upsertRule(rule("other", { text: "other repo one", scope: { kind: "repo", repo: "elsewhere" } }));
-    store.upsertRule(rule("mine", { text: "same repo one", scope: { kind: "repo", repo: "app" } }));
+    store.upsertRule(rule("off", { decisionType: "ask_or_proceed", text: "inactive one", active: false }));
+    store.upsertRule(rule("other", { decisionType: "ask_or_proceed", text: "other repo one", scope: { kind: "repo", repo: "elsewhere" } }));
+    store.upsertRule(rule("mine", { decisionType: "ask_or_proceed", text: "same repo one", scope: { kind: "repo", repo: "app" } }));
     const out = renderContext(store, "s1", "app");
     expect(out).toContain("same repo one");
     expect(out).not.toContain("inactive one");
@@ -64,7 +64,7 @@ describe("context keeper render", () => {
 
   it("rules-only for a fresh session, and snapshot is a harmless no-op", async () => {
     const store = openStore(":memory:");
-    store.upsertRule(rule("a", { text: "Verify end to end" }));
+    store.upsertRule(rule("a", { decisionType: "ask_or_proceed", text: "Verify end to end" }));
     const keeper = new EngineContextKeeper(store);
     await expect(keeper.snapshot("s1")).resolves.toBeUndefined();
     const out = await keeper.render("s1", "app");

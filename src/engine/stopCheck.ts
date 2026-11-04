@@ -26,13 +26,17 @@ export function doneNessRules(store: Store, repo?: string, root?: string): Rule[
 /** Rules about sims, screens, reloads or visual references only make sense for app/UI work. */
 const UI_RULE = /\b(sim|sims|simulator|ui|ux|screen|screens|onboarding|reload|reference|figma|frontend|layout|visual|app)\b/i;
 const UI_GOAL = /\b(ui|ux|app|apps|screen|screens|view|views|page|pages|onboarding|sim|simulator|layout|design|button|animation|style|styles|css|swiftui|ios|frontend|figma|tab|modal|navigation|world)\b/i;
-const UI_PATH = /\.(tsx|jsx|vue|svelte|css|scss|html|storyboard|xib|xcassets)$|\/(views?|components?|screens?|ui|pages?)\//i;
+const UI_PATH =
+  /\.(tsx|jsx|vue|svelte|css|scss|html|storyboard|xib|xcassets)$|\.xcodeproj\/|\.xcassets\/|\/(assets|views?|components?|screens?|ui|pages?)\/|(?:View|Screen|Scene|Cell|Controller)\.swift$|\/(?:Views?|Screens?|UI)\/[^/]*\.swift$/i;
 
 export function involvesUi(goal: string, editedPaths: string[]): boolean {
   return UI_GOAL.test(goal) || editedPaths.some((p) => UI_PATH.test(p));
 }
 
-/** General verification rules always apply; UI/sim rules only when the goal or edited files are UI work. */
+/**
+ * General verification rules always apply; UI/sim rules only when the ORIGINAL goal summary or the
+ * edited files are UI work. Redirections are deliberately ignored (they quote and argue about rules).
+ */
 export function relevantRules(rules: Rule[], goal: string, editedPaths: string[]): Rule[] {
   const ui = involvesUi(goal, editedPaths);
   return rules.filter((r) => ui || !UI_RULE.test(r.text)).slice(0, MAX_CHECKS);
@@ -57,7 +61,7 @@ export function doneCheck(store: Store, event: AgentEvent, stopHookActive: boole
   // Pure Q&A / read-only turns: nothing was built, so there is nothing to verify.
   const act = sessionActivity(store, event.sessionId);
   if (!act.edited && !act.ranCommand) return { action: "allow" };
-  const rules = relevantRules(doneNessRules(store, info.repo ?? event.repo, info.root), task.goal, act.editedPaths);
+  const rules = relevantRules(doneNessRules(store, info.repo ?? event.repo, info.root), splitGoal(task.goal).goal, act.editedPaths);
   if (rules.length === 0) return { action: "allow" };
   return { action: "deny", reason: buildChecklist(task.goal, rules) };
 }

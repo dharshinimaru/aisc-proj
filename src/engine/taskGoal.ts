@@ -1,6 +1,6 @@
 /**
  * Task goal capture. On prompt_submit the FIRST prompt of a session creates a Task whose goal is
- * a short redacted summary; later prompts append as redirections (the goal keeps the first
+ * a short redacted summary (pasted-content wrappers stripped); later prompts append as redirections (the goal keeps the first
  * summary plus the last few redirections).
  *
  * PRIVACY: the raw prompt exists only as the argument to captureGoal. What is stored is
@@ -24,9 +24,30 @@ export function splitGoal(goal: string): { goal: string; redirections: string[] 
   return { goal: first, redirections: rest };
 }
 
+const PASTE_BLOCK = /<\\?pasted_content\b[^>]*>([\s\S]*?)(?:<\\?\/pasted_content\b[^>]*>|$)/gi;
+const SYSTEM_BLOCK = /<system-reminder>[\s\S]*?(?:<\/system-reminder>|$)/gi;
+
+/** First line with real words: skips blanks, code fences, tags, rules and bare punctuation. */
+function firstMeaningfulLine(text: string): string {
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("```") || line.startsWith("<") || /^[-=*_#>\s]+$/.test(line)) continue;
+    if ((line.match(/[A-Za-z]{2,}/g) ?? []).length < 2) continue;
+    return line;
+  }
+  return "";
+}
+
+/**
+ * Goal line from a raw prompt. `<pasted_content>` wrappers are stripped: the user's own words
+ * outside the paste win; if the prompt is only a paste, the paste's first meaningful line is used.
+ */
 function summarizePrompt(prompt: string): string {
-  const stripped = prompt.replace(/```[\s\S]*?(```|$)/g, " [code] ").trim();
-  const first = stripped.split(/\n|(?<=[.!?])\s+/).find((l) => l.trim().length > 0) ?? "";
+  const withoutSystem = prompt.replace(SYSTEM_BLOCK, " ");
+  const pasted = [...withoutSystem.matchAll(PASTE_BLOCK)].map((m) => m[1] ?? "").join("\n");
+  const typed = withoutSystem.replace(PASTE_BLOCK, " ").replace(/```[\s\S]*?(```|$)/g, " [code] ");
+  const line = firstMeaningfulLine(typed) || firstMeaningfulLine(pasted.replace(/```[\s\S]*?```/g, "\n")) // closed fences only: a lone fence must not eat the paste;
+  const first = line.split(/(?<=[.!?])\s+/)[0] ?? "";
   return redactSummary(first, GOAL_MAX);
 }
 

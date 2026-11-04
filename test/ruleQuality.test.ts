@@ -98,12 +98,15 @@ describe("weak and injection", () => {
     store.upsertRule(rule("once", { text: "seen once", timesSeen: 1 }));
     store.upsertRule(rule("twice", { text: "seen twice", timesSeen: 2 }));
     store.upsertRule(rule("conf", { text: "confirmed once", timesSeen: 1, confirmedByUser: true }));
+    store.upsertRule(rule("ctx-once", { decisionType: "scope", text: "ctx seen once", timesSeen: 1 }));
+    store.upsertRule(rule("ctx-twice", { decisionType: "scope", text: "ctx seen twice", timesSeen: 2 }));
+    store.upsertRule(rule("ctx-conf", { decisionType: "scope", text: "ctx confirmed once", timesSeen: 1, confirmedByUser: true }));
     const out = renderContext(store, "s1", "app");
-    expect(out).toContain("seen twice");
-    expect(out).toContain("confirmed once");
-    expect(out).not.toContain("seen once");
+    expect(out).toContain("ctx seen twice");
+    expect(out).toContain("ctx confirmed once");
+    expect(out).not.toContain("ctx seen once");
     expect(doneNessRules(store, "app").map((r) => r.id).sort()).toEqual(["conf", "twice"]);
-    expect(selectInjectableRules(store.listRules(), "app").length).toBe(2);
+    expect(selectInjectableRules(store.listRules(), "app").length).toBe(4);
   });
   it("stored endorsing rules from an earlier init are not injected", () => {
     const store = openStore(":memory:");

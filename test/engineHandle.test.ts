@@ -46,7 +46,7 @@ describe("handle", () => {
     const store = openStore(":memory:");
     configureEngine({ store });
     await handle(ev("prompt_submit"), { prompt: "Build the onboarding flow" });
-    store.upsertRule(rule("v", { text: "Verify end to end" }));
+    store.upsertRule(rule("v", { decisionType: "ask_or_proceed", text: "Verify end to end" }));
     for (const source of ["startup", "resume", "clear", "compact"] as const) {
       const a = await handle(ev("session_start", { source }), {});
       expect(a.action).toBe("inject");
