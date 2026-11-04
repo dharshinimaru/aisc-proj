@@ -43,6 +43,10 @@ export interface AgentEvent {
     name: string; // e.g. "Bash", "Edit", "AskUserQuestion"
     input: Record<string, unknown>;
   };
+  /** post_tool only: the tool call failed (Claude Code PostToolUseFailure). Absent otherwise. */
+  toolFailed?: boolean;
+  /** post_tool only: the failure was a user interrupt (from is_interrupt). */
+  interrupted?: boolean;
   /** Redacted summary of the user prompt (prompt_submit only). Never the raw prompt. */
   promptSummary?: string;
 }

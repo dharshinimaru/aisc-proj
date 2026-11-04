@@ -18,7 +18,7 @@ const native = (name: string) => name.split(".")[0]!;
 const names = readdirSync(DIR).map((f) => f.replace(/\.json$/, ""));
 
 /** Native events the normalizer deliberately does not turn into AgentEvents. */
-const KNOWN_UNMAPPED = new Set(["PostToolUseFailure"]);
+const KNOWN_UNMAPPED = new Set<string>();
 
 describe("real Claude Code payloads", () => {
   it("has a fixture for every event seen live", () => {
@@ -52,8 +52,47 @@ describe("real Claude Code payloads", () => {
     expect(ev!.transcriptPath).toContain(".jsonl");
   });
 
-  it("PostToolUseFailure is currently dropped (known gap, see report)", () => {
-    expect(normalizeClaudeCode("PostToolUseFailure", load("PostToolUseFailure"))).toBeNull();
+  it("PostToolUseFailure maps to post_tool with toolFailed and interrupted flags only", () => {
+    const ev = normalizeClaudeCode("PostToolUseFailure", load("PostToolUseFailure"))!;
+    expect(ev.kind).toBe("post_tool");
+    expect(ev.toolFailed).toBe(true);
+    expect(ev.interrupted).toBe(false);
+    expect(ev.tool?.name).toBe("Bash");
+    expect(JSON.stringify(ev)).not.toContain("<redacted error>");
+  });
+
+  it("is_interrupt:true sets interrupted; missing/non-boolean does not", () => {
+    const base = load("PostToolUseFailure");
+    expect(normalizeClaudeCode("PostToolUseFailure", { ...base, is_interrupt: true })!.interrupted).toBe(true);
+    expect(normalizeClaudeCode("PostToolUseFailure", { ...base, is_interrupt: "yes" })!.interrupted).toBe(false);
+    const { is_interrupt: _drop, ...noFlag } = base;
+    expect(normalizeClaudeCode("PostToolUseFailure", noFlag)!.interrupted).toBe(false);
+  });
+
+  it("a successful PostToolUse carries neither flag", () => {
+    const ev = normalizeClaudeCode("PostToolUse", load("PostToolUse"))!;
+    expect(ev).not.toHaveProperty("toolFailed");
+    expect(ev).not.toHaveProperty("interrupted");
+  });
+
+  it("a PostToolUseFailure without tool_name is still rejected", () => {
+    const { tool_name: _t, ...rest } = load("PostToolUseFailure");
+    expect(normalizeClaudeCode("PostToolUseFailure", rest)).toBeNull();
+  });
+
+  it("flags survive storage and reach the engine; the error text does not", async () => {
+    const store = openStore(":memory:");
+    const seen: unknown[] = [];
+    const engine: EngineHandle = async (e, raw) => {
+      seen.push([e, raw]);
+      return { action: "allow" };
+    };
+    await handleEvent({ agent: "claude_code", nativeEvent: "PostToolUseFailure", payload: { ...load("PostToolUseFailure"), is_interrupt: true } }, store, { engine });
+    const [stored] = store.listEventsBySession("00000000-0000-4000-8000-000000000000");
+    expect(stored).toMatchObject({ kind: "post_tool", toolFailed: true, interrupted: true });
+    expect(JSON.stringify(stored)).not.toContain("redacted error");
+    expect(seen).toHaveLength(1);
+    store.close();
   });
 
   it("never stores prompt text, assistant text, tool output, or file content", () => {
@@ -63,7 +102,7 @@ describe("real Claude Code payloads", () => {
       const rows = store.listEventsBySession("00000000-0000-4000-8000-000000000000");
       const blob = JSON.stringify(rows);
       expect(rows.length).toBe(names.filter((n) => !KNOWN_UNMAPPED.has(native(n))).length);
-      for (const secret of ["<redacted prompt>", "<redacted message>", "<redacted>", '"content":"hi"']) {
+      for (const secret of ["<redacted prompt>", "<redacted message>", "<redacted>", "<redacted error>", '"content":"hi"']) {
         expect(blob).not.toContain(secret);
       }
       const write = rows.find((r) => r.tool?.name === "Write" && r.kind === "pre_tool");

@@ -8,6 +8,7 @@ const KINDS: Record<string, EventKind> = {
   UserPromptSubmit: "prompt_submit",
   PreToolUse: "pre_tool",
   PostToolUse: "post_tool",
+  PostToolUseFailure: "post_tool",
   PermissionRequest: "permission_request",
   PreCompact: "pre_compact",
   Stop: "stop",
@@ -148,6 +149,12 @@ export function normalizeClaudeCode(
       const toolName = str(payload.tool_name);
       if (!toolName) return null;
       ev.tool = { name: toolName, input: sanitizeToolInput(toolName, payload.tool_input) };
+    }
+
+    if (name === "PostToolUseFailure") {
+      // Only the flags. The error text is never read or stored.
+      ev.toolFailed = true;
+      ev.interrupted = payload.is_interrupt === true;
     }
 
     if (kind === "prompt_submit") {
