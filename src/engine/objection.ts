@@ -102,7 +102,7 @@ function buildPrompt(input: ObjectionInput, ev: ObjectionEvidence): string {
   if (input.options.length) lines.push(`Options: ${input.options.slice(0, 6).map((o) => cut(o, 60)).join(" | ")}`);
   const c = input.context;
   lines.push(
-    `Decision type: ${input.type}; repo: ${c.repo ?? "unknown"}; stack: ${c.stack.slice(0, 8).join(", ") || "unknown"}; phase: ${c.phase}`,
+    `Decision type: ${input.type}; repo: ${cut(c.repo ?? "unknown", 60)}; stack: ${cut(c.stack.slice(0, 8).join(", "), 120) || "unknown"}; phase: ${cut(c.phase, 20)}`,
   );
   const rules = ev.rules.slice(0, 8);
   if (rules.length) {

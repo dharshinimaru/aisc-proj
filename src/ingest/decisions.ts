@@ -403,9 +403,25 @@ function describeWindow(blocks: Block[]): string | undefined {
   return undefined;
 }
 
+/**
+ * Per-decision side context. IN MEMORY ONLY: never persist or log. Every string is already
+ * passed through redactSummary (single line, secrets/paths/code stripped, truncated), but
+ * it is still derived from raw agent/user text, so consumers must redact again before reuse.
+ */
+export interface DecisionExtra {
+  /** Descriptions of the last up-to-5 agent actions before the decision's turn. */
+  recentActions: string[];
+  /** Last assistant text before the decision's turn (redacted, <=400 chars). */
+  agentSummary: string;
+  /** Last up-to-3 tool results strictly before the decision's turn, oldest first. */
+  lastToolResults: Array<{ ok: boolean; snippet: string }>;
+  /** The user's reply (redacted, <=200 chars); for tool-sourced decisions, the chosen answer. */
+  userText: string;
+}
+
 export function extractDecisions(
   turns: Turn[],
-  opts: { userId?: string; contextOut?: Map<string, { recentActions: string[] }> } = {},
+  opts: { userId?: string; contextOut?: Map<string, DecisionExtra> } = {},
 ): Decision[] {
   const userId = opts.userId ?? "local";
   const out: Decision[] = [];
@@ -419,11 +435,27 @@ export function extractDecisions(
     const recentPaths: string[] = [];
     const usesById = new Map<string, Turn["toolUses"][number]>();
     const actions: string[] = []; // redacted descriptions of agent tool actions so far
+    let lastAgentText = ""; // latest non-empty assistant text (raw, in memory)
+    const results: Array<{ isError: boolean; content?: string }> = []; // tool results before current turn
+    let pendingResults: Turn["toolResults"] = [];
 
     for (const turn of session) {
-      const mk = (u: Turn): Pick<Decision, "id" | "userId" | "timestamp" | "source" | "agent" | "chosenBy" | "context"> => ({
+      // results of the previous turn become visible only to later turns ("strictly before")
+      for (const r of pendingResults) results.push(r);
+      if (results.length > 3) results.splice(0, results.length - 3);
+      pendingResults = turn.role !== "assistant" && !turn.isHuman ? turn.toolResults : [];
+
+      const mk = (
+        u: Turn,
+        userText: string,
+      ): Pick<Decision, "id" | "userId" | "timestamp" | "source" | "agent" | "chosenBy" | "context"> => ({
         id: ((id) => {
-          opts.contextOut?.set(id, { recentActions: actions.slice(-5) });
+          opts.contextOut?.set(id, {
+            recentActions: actions.slice(-5),
+            agentSummary: redactSummary(lastAgentText, 400),
+            lastToolResults: results.map((r) => ({ ok: !r.isError, snippet: redactSummary(r.content ?? "", 160) })),
+            userText: redactSummary(userText, 200),
+          });
           return id;
         })(sha1(`${u.sessionId}:${u.uuid}`)),
         userId,
@@ -447,6 +479,7 @@ export function extractDecisions(
           since.push(open);
         }
         lastWasAssistant = true;
+        if (open && open.text.trim()) lastAgentText = open.text;
         for (const u of turn.toolUses) {
           if (u.id) usesById.set(u.id, u);
           if (!isAskTool(u.name)) actions.push(describeUse(u));
@@ -470,7 +503,7 @@ export function extractDecisions(
             const chosen = eq ?? redactSummary(answer);
             const accepted = info.proposed !== undefined && chosen.toLowerCase() === info.proposed.toLowerCase();
             out.push({
-              ...mk(turn),
+              ...mk(turn, chosen),
               type: classify(info.question, info.options.join(" "), answer.slice(0, 300)),
               options: info.options,
               ...(info.proposed ? { proposed: info.proposed } : {}),
@@ -490,7 +523,7 @@ export function extractDecisions(
           const proposed = describeUse(use);
           const accept = pres.permission.decision === "accept";
           out.push({
-            ...mk(turn),
+            ...mk(turn, accept ? "accept" : "reject"),
             type: classify(proposed),
             options: [],
             proposed,
@@ -517,7 +550,7 @@ export function extractDecisions(
       // 3) interrupted
       if (INTERRUPTED.test(text)) {
         out.push({
-          ...mk(turn),
+          ...mk(turn, text),
           type: classify(windowDesc),
           options: [],
           ...(windowDesc ? { proposed: windowDesc } : {}),
@@ -536,7 +569,7 @@ export function extractDecisions(
         const proposed = info?.proposed ?? windowDesc;
         const revert = REVERT.test(text.slice(0, CORRECTION_ANY_WINDOW));
         out.push({
-          ...mk(turn),
+          ...mk(turn, text),
           type: classify(info?.question, proposed, text.slice(0, 300)),
           options: info?.options ?? [],
           ...(proposed ? { proposed } : {}),
@@ -561,7 +594,7 @@ export function extractDecisions(
                 ? "new instruction"
                 : redactSummary(firstSentence(text));
         out.push({
-          ...mk(turn),
+          ...mk(turn, text),
           type: classify(info.question, info.options.join(" "), text.slice(0, 300)),
           options: info.options,
           ...(info.proposed ? { proposed: info.proposed } : {}),
@@ -575,7 +608,7 @@ export function extractDecisions(
       // 6) user moves on: implicit accept of the agent's last action
       if (!windowDesc) continue;
       out.push({
-        ...mk(turn),
+        ...mk(turn, text),
         type: classify(windowDesc),
         options: [],
         proposed: windowDesc,
@@ -597,8 +630,8 @@ export interface SessionDecisions {
    * consumers must summarize/redact before any use.
    */
   firstPrompt?: string;
-  /** Per decision id: descriptions of the last up-to-5 agent actions before that decision's turn. */
-  context: Record<string, { recentActions: string[] }>;
+  /** Per decision id: in-memory-only side context (see DecisionExtra); never persist. */
+  context: Record<string, DecisionExtra>;
 }
 
 /**
@@ -608,10 +641,10 @@ export interface SessionDecisions {
 export function extractDecisionsBySession(turns: Turn[], opts: { userId?: string } = {}): SessionDecisions[] {
   const out: SessionDecisions[] = [];
   for (const group of groupBySession(turns)) {
-    const contextOut = new Map<string, { recentActions: string[] }>();
+    const contextOut = new Map<string, DecisionExtra>();
     const decisions = extractDecisions(group, { ...opts, contextOut });
     if (decisions.length === 0) continue;
-    const context: Record<string, { recentActions: string[] }> = {};
+    const context: Record<string, DecisionExtra> = {};
     for (const d of decisions) {
       const c = contextOut.get(d.id);
       if (c) context[d.id] = c;

@@ -975,3 +975,270 @@ describe("extractDecisionsBySession / firstPrompt and context", () => {
     }
   });
 });
+
+// ─── DecisionExtra side context: agentSummary, lastToolResults, userText ──
+
+describe("extractDecisionsBySession / DecisionExtra side context", () => {
+  const ctxId = (uuid: string): string => sha1(`${SESSION}:${uuid}`);
+  const askTool = (id: string): ToolUse => ({
+    id,
+    name: "AskUserQuestion",
+    input: { questions: [{ question: "Which cache?", options: [{ label: "Redis" }, { label: "In-memory" }] }] },
+  });
+  const ctxOf = (turns: Turn[], uuid: string) => {
+    const [s] = extractDecisionsBySession(turns);
+    return s?.context[ctxId(uuid)];
+  };
+
+  describe("agentSummary", () => {
+    it("is the last non-empty assistant text before the decision turn", () => {
+      const turns = [
+        human("s-h1", "Add a cache for lookups"),
+        assistant("s-a1", "Reading the cache file first.", [edit("s-e1", "/x/src/cache.ts")]),
+        toolResultTurn("s-r1", "s-e1", "ok"),
+        assistant("s-a2", "Cache layer is done and the tests pass.", [edit("s-e2", "/x/src/layer.ts")]),
+        human("s-h2", "ok"),
+      ];
+      expect(ctxOf(turns, "s-h2")?.agentSummary).toBe("Cache layer is done and the tests pass.");
+    });
+
+    it("falls back to the previous text when the final assistant turn is tool-only", () => {
+      const turns = [
+        human("f-h1", "Add a cache for lookups"),
+        assistant("f-a1", "Cache layer is done and the tests pass.", [edit("f-e1", "/x/src/cache.ts")]),
+        toolResultTurn("f-r1", "f-e1", "ok"),
+        assistant("f-a2", "", [edit("f-e2", "/x/src/layer.ts")]),
+        human("f-h2", "ok"),
+      ];
+      const [s] = extractDecisionsBySession(turns);
+      expect(s?.decisions.map((d) => d.proposed)).toEqual(["Edit: layer.ts"]);
+      expect(ctxOf(turns, "f-h2")?.agentSummary).toBe("Cache layer is done and the tests pass.");
+    });
+
+    it("is capped at 400 chars and collapsed to a single line", () => {
+      const long = `Summary line one.\n\n${"Long paragraph of detail. ".repeat(40)}`;
+      const turns = [
+        human("l-h1", "Add a cache for lookups"),
+        assistant("l-a1", long, [edit("l-e1", "/x/src/cache.ts")]),
+        human("l-h2", "ok"),
+      ];
+      const s = ctxOf(turns, "l-h2")?.agentSummary ?? "";
+      expect(s.length).toBeLessThanOrEqual(400);
+      expect(s.length).toBeGreaterThan(300);
+      expect(s.endsWith("…")).toBe(true);
+      expect(s).not.toMatch(/[\r\n\t]/);
+      expect(s.startsWith("Summary line one. Long paragraph")).toBe(true);
+    });
+
+    it("is redacted: no secrets, emails, paths or code", () => {
+      const text = [
+        "Wired the key sk-abcdef1234567890 into the client.",
+        "Contact dev@example.com about it.",
+        "Edited /home/test/proj-alpha/src/server.ts today.",
+        "```ts\nconst secret = 1;\n```",
+      ].join("\n");
+      const turns = [
+        human("x-h1", "Add a cache for lookups"),
+        assistant("x-a1", text, [edit("x-e1", "/x/src/cache.ts")]),
+        human("x-h2", "ok"),
+      ];
+      const s = ctxOf(turns, "x-h2")?.agentSummary ?? "";
+      expect(s).not.toContain("sk-abcdef");
+      expect(s).not.toContain("dev@example.com");
+      expect(s).not.toContain("/home/test");
+      expect(s).not.toContain("proj-alpha");
+      expect(s).not.toContain("const secret");
+      expect(s).toContain("[key]");
+      expect(s).toContain("[email]");
+      expect(s).toContain("server.ts");
+      expect(s).toContain("[code]");
+    });
+  });
+
+  describe("lastToolResults", () => {
+    it("keeps the last 3 tool results strictly before the human turn, oldest first, with ok = !isError", () => {
+      const turns = [
+        human("t-h1", "Add a cache for lookups"),
+        assistant("t-a1", "Editing.", [edit("t-e1", "/x/src/one.ts")]),
+        toolResultTurn("t-r1", "t-e1", "RESULT-ONE"),
+        assistant("t-a2", "Editing more.", [edit("t-e2", "/x/src/two.ts")]),
+        toolResultTurn("t-r2", "t-e2", "RESULT-TWO", true),
+        assistant("t-a3", "Running.", [bash("t-e3", "npm run build")]),
+        toolResultTurn("t-r3", "t-e3", "RESULT-THREE"),
+        assistant("t-a4", "Testing.", [bash("t-e4", "npm test")]),
+        toolResultTurn("t-r4", "t-e4", "RESULT-FOUR"),
+        human("t-h2", "ok"),
+      ];
+      expect(ctxOf(turns, "t-h2")?.lastToolResults).toEqual([
+        { ok: false, snippet: "RESULT-TWO" },
+        { ok: true, snippet: "RESULT-THREE" },
+        { ok: true, snippet: "RESULT-FOUR" },
+      ]);
+    });
+
+    it("does not include a turn's own tool result in that turn's decision", () => {
+      const turns: Turn[] = [
+        human("o-h1", "Clean up the build output"),
+        assistant("o-a1", "Removing the old build folder.", [bash("toolu_o1", "rm -rf dist")]),
+        {
+          ...toolResultTurn("o-p1", "toolu_o1", "OWN-RESULT-TEXT"),
+          toolResults: [
+            {
+              toolUseId: "toolu_o1",
+              isError: false,
+              content: "OWN-RESULT-TEXT",
+              permission: { decision: "accept", source: "user_temporary" },
+            },
+          ],
+        },
+      ];
+      const [s] = extractDecisionsBySession(turns);
+      expect(s?.decisions.map((d) => d.id)).toEqual([ctxId("o-p1")]);
+      expect(s?.context[ctxId("o-p1")]?.lastToolResults).toEqual([]);
+    });
+
+    it("does not leak an AskUserQuestion answer into its own decision, but shows it to later decisions", () => {
+      const turns = [
+        human("q-h1", "Add a cache for lookups"),
+        assistant("q-a1", "Asking.", [askTool("q-ask")]),
+        toolResultTurn("q-r1", "q-ask", '"Which cache?"="Redis"'),
+        human("q-h2", "ok"),
+      ];
+      expect(ctxOf(turns, "q-r1")?.lastToolResults).toEqual([]);
+      expect(ctxOf(turns, "q-h2")?.lastToolResults).toEqual([{ ok: true, snippet: '"Which cache?"="Redis"' }]);
+    });
+
+    it("truncates snippets to 160 chars, collapses lines, and redacts them", () => {
+      const content = `error\nat /home/test/proj-alpha/.env with sk-abcdef1234567890 ${"detail ".repeat(80)}`;
+      const turns = [
+        human("n-h1", "Add a cache for lookups"),
+        assistant("n-a1", "Running.", [bash("n-e1", "npm test")]),
+        toolResultTurn("n-r1", "n-e1", content),
+        human("n-h2", "ok"),
+      ];
+      const [r] = ctxOf(turns, "n-h2")?.lastToolResults ?? [];
+      expect(r).toBeDefined();
+      expect(r!.ok).toBe(true);
+      expect(r!.snippet.length).toBeLessThanOrEqual(160);
+      expect(r!.snippet.endsWith("…")).toBe(true);
+      expect(r!.snippet).not.toMatch(/[\r\n\t]/);
+      expect(r!.snippet).not.toContain("sk-abcdef");
+      expect(r!.snippet).not.toContain("proj-alpha");
+      expect(r!.snippet).not.toContain("/home");
+      expect(r!.snippet).toContain("[file]");
+      expect(r!.snippet).toContain("[key]");
+    });
+  });
+
+  describe("userText", () => {
+    it("is the redacted human text, capped at 200 chars", () => {
+      const text = `Keep going, and mail dev@example.com about the cache layer. ${"More detail follows here. ".repeat(20)}`;
+      const turns = [
+        human("u-h1", "Add a cache for lookups"),
+        assistant("u-a1", "Editing.", [edit("u-e1", "/x/src/cache.ts")]),
+        human("u-h2", text),
+      ];
+      const u = ctxOf(turns, "u-h2")?.userText ?? "";
+      expect(u.length).toBeLessThanOrEqual(200);
+      expect(u.length).toBeGreaterThan(150);
+      expect(u.endsWith("…")).toBe(true);
+      expect(u).toContain("[email]");
+      expect(u).not.toContain("dev@example.com");
+    });
+
+    it("is the chosen answer for AskUserQuestion decisions", () => {
+      const turns = [
+        human("q2-h1", "Add a cache for lookups"),
+        assistant("q2-a1", "Asking.", [askTool("q2-ask")]),
+        toolResultTurn("q2-r1", "q2-ask", '"Which cache?"="Redis"'),
+      ];
+      expect(ctxOf(turns, "q2-r1")?.userText).toBe("Redis");
+    });
+
+    it("is 'accept' or 'reject' for permission-sourced decisions", () => {
+      const accepted = [
+        human("p-h1", "Clean up the build output"),
+        assistant("p-a1", "Removing the old build folder.", [bash("toolu_p1", "rm -rf dist")]),
+        permissionTurn("p-p1", "toolu_p1", { decision: "accept", source: "user_temporary" }),
+      ];
+      const rejected = [
+        human("r-h1", "Clean up the build output"),
+        assistant("r-a1", "Removing the old build folder.", [bash("toolu_r1", "rm -rf dist")]),
+        permissionTurn("r-p1", "toolu_r1", { decision: "reject", source: "user_reject" }),
+      ];
+      expect(ctxOf(accepted, "p-p1")?.userText).toBe("accept");
+      expect(ctxOf(rejected, "r-p1")?.userText).toBe("reject");
+    });
+
+    it("is the interrupt text for interrupted decisions", () => {
+      const turns = [
+        human("i-h1", "Run the tests"),
+        assistant("i-a1", "Running the suite.", [bash("i-t1", "npm test")]),
+        human("i-h2", "[Request interrupted by user for tool use]"),
+      ];
+      expect(ctxOf(turns, "i-h2")?.userText).toBe("[Request interrupted by user for tool use]");
+    });
+
+    it("is the redacted human text for text answers to a question", () => {
+      const answer = "The simpler approach wins because we do not need persistence across restarts for this tool";
+      const turns = [
+        human("a-h1", "Add a cache for lookups"),
+        assistant("a-a1", Q_REDIS, []),
+        human("a-h2", answer),
+      ];
+      expect(ctxOf(turns, "a-h2")?.userText).toBe(answer);
+    });
+  });
+
+  describe("Decision records are unchanged by side context", () => {
+    const longAnswer =
+      "The simpler approach wins because we do not need persistence across restarts for this internal tool that runs only on a laptop during development work today";
+    const mixed = (): Turn[] => [
+      human("m-h1", "Add a cache for lookups"),
+      assistant("m-a1", Q_REDIS, []),
+      human("m-h2", longAnswer),
+      assistant("m-a2", "Editing the layer.", [edit("m-e2", "/x/src/layer.ts")]),
+      toolResultTurn("m-r2", "m-e2", "ok"),
+      assistant("m-a3", "Running the suite.", [bash("m-e3", "npm test")]),
+      human("m-h3", "[Request interrupted by user for tool use]"),
+      assistant("m-a4", "Asking.", [askTool("m-ask")]),
+      toolResultTurn("m-r4", "m-ask", '"Which cache?"="In-memory"'),
+      assistant("m-a5", "Removing the folder.", [bash("m-p5", "rm -rf dist")]),
+      permissionTurn("m-p6", "m-p5", { decision: "reject", source: "user_reject" }),
+      human("m-h7", "Looks good, ship it"),
+    ];
+
+    it("free-text fields stay <=80 chars while userText keeps up to 200", () => {
+      expect(longAnswer.length).toBeGreaterThan(80);
+      expect(longAnswer.length).toBeLessThanOrEqual(200);
+      const [s] = extractDecisionsBySession([
+        human("L-h1", "Add a cache for lookups"),
+        assistant("L-a1", Q_REDIS, []),
+        human("L-h2", longAnswer),
+      ]);
+      const d = s?.decisions.find((x) => x.id === ctxId("L-h2"));
+      expect(d).toBeDefined();
+      for (const t of freeTextOf(d!)) expect(t.length).toBeLessThanOrEqual(80);
+      expect(d!.chosen).not.toBe(longAnswer);
+      expect(s!.context[d!.id]?.userText).toBe(longAnswer);
+    });
+
+    it("extractDecisions output is identical with and without a contextOut map", () => {
+      const turns = mixed();
+      expect(extractDecisions(turns, { contextOut: new Map() })).toEqual(extractDecisions(turns));
+    });
+
+    it("every decision has exactly one context entry with the four DecisionExtra keys", () => {
+      const turns = mixed();
+      const flat = extractDecisionsBySession(turns).flatMap((s) => s.decisions);
+      expect(flat.length).toBeGreaterThan(0);
+      for (const s of extractDecisionsBySession(turns)) {
+        expect(Object.keys(s.context).sort()).toEqual(s.decisions.map((d) => d.id).sort());
+        for (const c of Object.values(s.context)) {
+          expect(Object.keys(c).sort()).toEqual(["agentSummary", "lastToolResults", "recentActions", "userText"]);
+        }
+      }
+      expect(extractDecisionsBySession(turns).flatMap((s) => s.decisions)).toEqual(extractDecisions(turns));
+    });
+  });
+});
