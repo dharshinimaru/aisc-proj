@@ -83,10 +83,12 @@ export function doneScreen(connect: ConnectResult | undefined): string[] {
     "Step 7/7  Done",
     "",
     "  Mode: SHADOW",
-    connected > 0
-      ? "  Personify watches your agents and records what it WOULD have answered. It does not act,"
-      : "  Personify has learned your rules but is not connected to any agent yet.",
-    connected > 0 ? "  answer, or block anything. You stay in control while it earns trust." : "  Run `personify init` again to connect when you're ready.",
+    ...(connected > 0
+      ? [
+          "  ACTIVE: injects your goal, rules and red lines at session start; asks agents to verify once before finishing; holds red-line actions for your approval.",
+          "  SHADOW: predicts your decisions and records them, but never answers for you.",
+        ]
+      : ["  Personify has learned your rules but is not connected to any agent yet.", "  Run `personify init` again to connect when you're ready."]),
     "",
     "  personify status       what it has learned and what it's doing",
     "  personify inbox        decisions made for you, escalations, drift caught",
