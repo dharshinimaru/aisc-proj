@@ -17,7 +17,12 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "dev:daemon": "tsx src/daemon/server.ts"
+    "dev:daemon": "tsx src/daemon/server.ts",
+    "backtest": "tsx src/engine/backtestCli.ts",
+    "backtest:detect": "tsx src/engine/backtestDetectCli.ts",
+    "backtest:verdict": "tsx src/engine/backtestVerdictCli.ts",
+    "audit:rejects": "tsx src/engine/auditRejects.ts",
+    "ceiling": "tsx src/engine/ceilingCli.ts"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
@@ -27,6 +32,7 @@
     "vitest": "^2.1.0"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.4.0",
     "better-sqlite3": "^13.0.3",
     "ignore": "^7.0.14"
   }
