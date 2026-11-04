@@ -837,3 +837,141 @@ describe("extractDecisionsBySession", () => {
     expect(byId(flat)).toEqual(byId(extractDecisions(turns)));
   });
 });
+
+// ─── extractDecisionsBySession: firstPrompt and per-decision context ──
+
+describe("extractDecisionsBySession / firstPrompt and context", () => {
+  const idOf = (uuid: string): string => createHash("sha1").update(`${SESSION}:${uuid}`).digest("hex");
+  const edits = (...names: string[]): Turn["toolUses"] => names.map((n) => edit(`e-${n}`, `/x/src/${n}`));
+  const askTool = (id: string): Turn["toolUses"][number] => ({
+    id,
+    name: "AskUserQuestion",
+    input: { questions: [{ question: "Which cache?", options: [{ label: "Redis" }, { label: "In-memory" }] }] },
+  });
+
+  /**
+   * Session with three decisions: an AskUserQuestion answer, an implicit accept, and another
+   * implicit accept. Action 'f4' happens after the second decision's turn.
+   */
+  const scenario = (): Turn[] => [
+    human("b-h1", "Add a cache for lookups"),
+    assistant("b-a1", "Editing.", edits("f1.ts", "f2.ts")),
+    assistant("b-a2", "Asking.", [askTool("ask-1")]),
+    toolResultTurn("b-r1", "ask-1", '"Which cache?"="Redis"'),
+    assistant("b-a3", "Testing.", [edit("e-f3", "/x/src/f3.ts"), bash("b-bash", "npm test")]),
+    human("b-h2", "ok, go on"),
+    assistant("b-a4", "More.", edits("f4.ts")),
+    human("b-h3", "Now add tests too"),
+  ];
+
+  it("firstPrompt is the first human turn text, skipping non-human user lines", () => {
+    const turns = [
+      toolResultTurn("p-r0", "x0", "ok"),
+      human("p-h1", "Add a cache for lookups"),
+      assistant("p-a1", "Editing.", edits("f1.ts")),
+      human("p-h2", "ok"),
+    ];
+    const [s] = extractDecisionsBySession(turns);
+    expect(s?.firstPrompt).toBe("Add a cache for lookups");
+  });
+
+  it("keeps only the last 5 agent actions before the decision, oldest first", () => {
+    const turns = [
+      human("c-h1", "Add a cache for lookups"),
+      assistant("c-a1", "Editing.", edits("f1.ts", "f2.ts", "f3.ts", "f4.ts", "f5.ts", "f6.ts", "f7.ts")),
+      human("c-h2", "ok"),
+    ];
+    const [s] = extractDecisionsBySession(turns);
+    expect(s?.decisions).toHaveLength(1);
+    const id = s!.decisions[0]!.id;
+    expect(s!.context[id]?.recentActions).toEqual([
+      "Edit: f3.ts",
+      "Edit: f4.ts",
+      "Edit: f5.ts",
+      "Edit: f6.ts",
+      "Edit: f7.ts",
+    ]);
+  });
+
+  it("excludes AskUserQuestion calls from recentActions", () => {
+    const [s] = extractDecisionsBySession(scenario());
+    expect(s).toBeDefined();
+    for (const c of Object.values(s!.context)) {
+      for (const a of c.recentActions) expect(a).not.toContain("AskUserQuestion");
+    }
+  });
+
+  it("excludes actions taken after a decision's turn", () => {
+    const [s] = extractDecisionsBySession(scenario());
+    expect(s!.decisions).toHaveLength(3);
+    const [d1, d2, d3] = s!.decisions;
+    expect(s!.context[d1!.id]?.recentActions).toEqual(["Edit: f1.ts", "Edit: f2.ts"]);
+    expect(s!.context[d2!.id]?.recentActions).toEqual([
+      "Edit: f1.ts",
+      "Edit: f2.ts",
+      "Edit: f3.ts",
+      "Bash: npm test",
+    ]);
+    expect(s!.context[d2!.id]?.recentActions).not.toContain("Edit: f4.ts");
+    expect(s!.context[d3!.id]?.recentActions).toEqual([
+      "Edit: f1.ts",
+      "Edit: f2.ts",
+      "Edit: f3.ts",
+      "Bash: npm test",
+      "Edit: f4.ts",
+    ]);
+  });
+
+  it("stores short, redacted action descriptions with no secrets or paths", () => {
+    const turns = [
+      human("r-h1", "Add a cache for lookups"),
+      assistant("r-a1", "Working.", [
+        { id: "r1", name: "Read", input: { file_path: "/Users/x/.ssh/id_ed25519" } },
+        bash("r2", "mytool sk-abcdef1234567890"),
+        { id: "r3", name: "Edit", input: { file_path: "/home/test/proj/.env" } },
+        bash("r4", "curl https://user:hunter2@example.com/x"),
+        edit("r5", `/x/src/${"module.name.".repeat(12)}ts`),
+      ]),
+      human("r-h2", "ok"),
+    ];
+    const [s] = extractDecisionsBySession(turns);
+    const acts = s!.context[s!.decisions[0]!.id]!.recentActions;
+    expect(acts).toHaveLength(5);
+    for (const a of acts) {
+      expect(a.length).toBeLessThanOrEqual(80);
+      expect(a).not.toMatch(/[/\\]/);
+      expect(a).not.toContain("Users");
+      expect(a).not.toContain("sk-abcdef");
+      expect(a).not.toContain("hunter2");
+      expect(a).not.toContain("example.com");
+      expect(a).not.toContain("id_ed25519");
+      expect(a).not.toContain(".env");
+    }
+    expect(acts).toContain("Read: [file]");
+    expect(acts).toContain("Edit: [file]");
+    expect(acts.some((a) => a.endsWith("…"))).toBe(true);
+  });
+
+  it("context has entries only for surviving decision ids", () => {
+    const turns = [
+      human("k-h1", "Add a cache for lookups"),
+      assistant("k-a1", "Editing.", edits("f1.ts")),
+      human("k-h2", "ok"),
+      assistant("k-a2", "Trailing.", edits("f2.ts")),
+    ];
+    const [s] = extractDecisionsBySession(turns);
+    expect(s!.decisions.map((d) => d.id)).toEqual([idOf("k-h2")]);
+    expect(Object.keys(s!.context)).toEqual([idOf("k-h2")]);
+    expect(s!.context[idOf("k-h1")]).toBeUndefined();
+  });
+
+  it("flattening per-session decisions still equals extractDecisions when context is attached", () => {
+    const other = scenario().map((t) => inSession(t, "sess-synth-other"));
+    const turns = [...scenario(), ...other];
+    const out = extractDecisionsBySession(turns);
+    expect(out.flatMap((s) => s.decisions)).toEqual(extractDecisions(turns));
+    for (const s of out) {
+      expect(Object.keys(s.context).sort()).toEqual(s.decisions.map((d) => d.id).sort());
+    }
+  });
+});

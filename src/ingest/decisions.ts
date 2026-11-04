@@ -403,7 +403,10 @@ function describeWindow(blocks: Block[]): string | undefined {
   return undefined;
 }
 
-export function extractDecisions(turns: Turn[], opts: { userId?: string } = {}): Decision[] {
+export function extractDecisions(
+  turns: Turn[],
+  opts: { userId?: string; contextOut?: Map<string, { recentActions: string[] }> } = {},
+): Decision[] {
   const userId = opts.userId ?? "local";
   const out: Decision[] = [];
 
@@ -415,10 +418,14 @@ export function extractDecisions(turns: Turn[], opts: { userId?: string } = {}):
     let humanSeen = 0;
     const recentPaths: string[] = [];
     const usesById = new Map<string, Turn["toolUses"][number]>();
+    const actions: string[] = []; // redacted descriptions of agent tool actions so far
 
     for (const turn of session) {
       const mk = (u: Turn): Pick<Decision, "id" | "userId" | "timestamp" | "source" | "agent" | "chosenBy" | "context"> => ({
-        id: sha1(`${u.sessionId}:${u.uuid}`),
+        id: ((id) => {
+          opts.contextOut?.set(id, { recentActions: actions.slice(-5) });
+          return id;
+        })(sha1(`${u.sessionId}:${u.uuid}`)),
         userId,
         timestamp: u.timestamp,
         source: "history",
@@ -442,6 +449,7 @@ export function extractDecisions(turns: Turn[], opts: { userId?: string } = {}):
         lastWasAssistant = true;
         for (const u of turn.toolUses) {
           if (u.id) usesById.set(u.id, u);
+          if (!isAskTool(u.name)) actions.push(describeUse(u));
           const p = filePathOf(u.input);
           if (p) recentPaths.push(p);
         }
@@ -584,6 +592,13 @@ export interface SessionDecisions {
   sessionId: string;
   startedAt: string;
   decisions: Decision[];
+  /**
+   * Raw text of the session's first human turn. IN MEMORY ONLY: never persist or log it;
+   * consumers must summarize/redact before any use.
+   */
+  firstPrompt?: string;
+  /** Per decision id: descriptions of the last up-to-5 agent actions before that decision's turn. */
+  context: Record<string, { recentActions: string[] }>;
 }
 
 /**
@@ -593,9 +608,22 @@ export interface SessionDecisions {
 export function extractDecisionsBySession(turns: Turn[], opts: { userId?: string } = {}): SessionDecisions[] {
   const out: SessionDecisions[] = [];
   for (const group of groupBySession(turns)) {
-    const decisions = extractDecisions(group, opts);
+    const contextOut = new Map<string, { recentActions: string[] }>();
+    const decisions = extractDecisions(group, { ...opts, contextOut });
     if (decisions.length === 0) continue;
-    out.push({ sessionId: group[0]!.sessionId, startedAt: group[0]!.timestamp, decisions });
+    const context: Record<string, { recentActions: string[] }> = {};
+    for (const d of decisions) {
+      const c = contextOut.get(d.id);
+      if (c) context[d.id] = c;
+    }
+    const firstPrompt = group.find((t) => t.role === "user" && t.isHuman)?.text;
+    out.push({
+      sessionId: group[0]!.sessionId,
+      startedAt: group[0]!.timestamp,
+      decisions,
+      ...(firstPrompt !== undefined ? { firstPrompt } : {}),
+      context,
+    });
   }
   return out.sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0));
 }

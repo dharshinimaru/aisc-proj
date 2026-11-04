@@ -48,7 +48,9 @@ const SKIP_TYPES = new Set([
 
 const NON_HUMAN_PREFIXES = [
   "<command-name>",
+  "<command-message",
   "<local-command",
+  "This session is being continued",
   "<system-reminder>",
   "<task-notification",
   "<bash-input",

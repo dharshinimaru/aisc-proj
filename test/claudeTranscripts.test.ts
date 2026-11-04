@@ -355,3 +355,27 @@ describe("parseTranscriptText / permission decisions", () => {
     expect(turns[0]?.toolResults[0]?.permission).toBeUndefined();
   });
 });
+
+// ─── session-continuation and slash-command boilerplate is not human ─
+
+describe("parseTranscriptText / continuation and command boilerplate", () => {
+  it.each([
+    [
+      "session continuation summary",
+      "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier work.",
+    ],
+    [
+      "session continuation summary with leading whitespace",
+      "  This session is being continued from a previous conversation that ran out of context.",
+    ],
+    [
+      "command-message slash command",
+      "<command-message>doctor</command-message>\n<command-name>/doctor</command-name>",
+    ],
+  ])("marks the %s line as non-human", (_label, text) => {
+    const turns = parseTranscriptText(userLine("boiler-1", text));
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.role).toBe("user");
+    expect(turns[0]?.isHuman).toBe(false);
+  });
+});
