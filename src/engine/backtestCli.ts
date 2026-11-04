@@ -1,12 +1,12 @@
 /**
- * Run the objection-detection backtest against local Claude Code transcripts. Prints counts and
- * aggregates only; never prints transcript text and never writes files.
+ * Run the split (action / result) objection backtest against local Claude Code transcripts.
+ * Prints counts and aggregates only; never prints transcript text and never writes files.
  */
 import { findTranscriptFiles, parseTranscriptFile } from "../ingest/claudeTranscripts.js";
 import { extractDecisionsBySession } from "../ingest/decisions.js";
 import { createAnthropicLlm } from "./llm.js";
 import { applyLabels, labelStats, loadLabels } from "./labels.js";
-import { formatDetectionReport, runDetectionBacktest } from "./detectionBacktest.js";
+import { formatSplitReport, runSplitBacktest } from "./splitBacktest.js";
 
 const MIN_DECISIONS = 30;
 
@@ -16,7 +16,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const files = await findTranscriptFiles();
-  console.log(`Found ${files.length} transcript files.`);
+  console.error(`Found ${files.length} transcript files.`);
   let sessions = [];
   for (const f of files) sessions.push(...extractDecisionsBySession(await parseTranscriptFile(f)));
   sessions.sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0));
@@ -25,23 +25,22 @@ async function main(): Promise<void> {
   if (labels) {
     sessions = applyLabels(sessions, labels);
     const st = labelStats(labels);
-    console.log(`Applied audit labels (${st.rejects} rejects, ${st.accepts + st.proceed} accepts, ${st.noise} noise dropped).`);
+    console.error(`Applied audit labels (${st.rejects} rejects, ${st.accepts + st.proceed} accepts, ${st.noise} noise dropped).`);
   } else {
     console.warn("WARNING: no audit labels found; ground truth is extractor-only (noisier, treat metrics with caution).");
   }
 
   const total = sessions.reduce((n, s) => n + s.decisions.length, 0);
-  console.log(`Using ${total} decisions across ${sessions.length} sessions.`);
+  console.error(`Using ${total} decisions across ${sessions.length} sessions.`);
   if (total < MIN_DECISIONS) {
     console.error(`Only ${total} decisions (need at least ${MIN_DECISIONS}); not enough history to backtest.`);
     process.exit(1);
   }
-  const report = await runDetectionBacktest(sessions, {
+  const report = await runSplitBacktest(sessions, {
     llm: createAnthropicLlm(),
     onProgress: (p) => console.error(`session ${p.session}/${p.sessions}, ${p.scored} scored so far`),
   });
-  console.log("");
-  console.log(formatDetectionReport(report));
+  console.log(formatSplitReport(report));
 }
 
 main().catch((err: unknown) => {

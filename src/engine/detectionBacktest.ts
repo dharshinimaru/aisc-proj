@@ -100,7 +100,7 @@ export interface DetectionReport {
   caveats: string[];
 }
 
-interface Item {
+export interface Item {
   s: number; // evaluated-session index
   y: 0 | 1;
   score: number;
@@ -144,14 +144,14 @@ const interval = (xs: number[]): Interval | null => {
   return [pct(s, 0.025), pct(s, 0.975)];
 };
 
-const defaultThresholds = (): number[] => Array.from({ length: 9 }, (_, i) => (i + 1) / 10);
+export const defaultThresholds = (): number[] => Array.from({ length: 9 }, (_, i) => (i + 1) / 10);
 
 function opOf(r: ThresholdRow): OperatingPoint {
   return { threshold: r.threshold, precision: r.precision, recall: r.recall, flagged: r.flagged };
 }
 
 /** Analyze items (paired session bootstrap via shared `draws`: per-session multiplicities). */
-function analyze(items: Item[], S: number, draws: Int32Array[], thresholds: number[], seed: number): Analysis {
+export function analyze(items: Item[], S: number, draws: Int32Array[], thresholds: number[], seed: number): Analysis {
   const n = items.length;
   const positives = items.reduce((a, it) => a + it.y, 0);
   const baseRate = n ? positives / n : 0;
@@ -282,11 +282,11 @@ function analyze(items: Item[], S: number, draws: Int32Array[], thresholds: numb
 
 // ─── Runner ────────────────────────────────────────────────────────────
 
-const verdictOf = (d: Decision): "accept" | "reject" | undefined => {
+export const verdictOf = (d: Decision): "accept" | "reject" | undefined => {
   const o = actualOutcome(d);
   return o.kind === "verdict" ? o.verdict : undefined;
 };
-const byTs = (a: Decision, b: Decision): number => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0);
+export const byTs = (a: Decision, b: Decision): number => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0);
 
 export async function runDetectionBacktest(sessionsIn: DetectionSession[], deps: DetectionDeps): Promise<DetectionReport> {
   const minTrain = deps.minTrainDecisions ?? 20;
@@ -476,12 +476,12 @@ export async function runDetectionBacktest(sessionsIn: DetectionSession[], deps:
 
 // ─── Formatting (counts and rates only) ────────────────────────────────
 
-const f2 = (x: number): string => x.toFixed(2);
-const ci = (i: Interval | null): string => (i ? `[${f2(i[0])}, ${f2(i[1])}]` : "n/a");
+export const f2 = (x: number): string => x.toFixed(2);
+export const ci = (i: Interval | null): string => (i ? `[${f2(i[0])}, ${f2(i[1])}]` : "n/a");
 const op = (o: OperatingPoint | null): string =>
   o ? `threshold ${f2(o.threshold)}: precision ${f2(o.precision)}, recall ${f2(o.recall)} (${o.flagged} flagged)` : "none (no threshold reaches the precision bar)";
 
-function formatAnalysis(a: Analysis): string[] {
+export function formatAnalysis(a: Analysis): string[] {
   const L: string[] = [];
   L.push(`  n=${a.n}, positives=${a.positives}, base rate=${f2(a.baseRate)}`);
   L.push(`  PR-AUC (average precision): ${f2(a.ap)}  95% CI ${ci(a.apCi)}`);
