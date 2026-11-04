@@ -9,14 +9,14 @@
 import type { AgentEvent, HookAction, Rule } from "../shared/schema.js";
 import type { Store } from "../daemon/store.js";
 import { redactSummary } from "../ingest/decisions.js";
-import { selectActiveRules } from "./doneCheck.js";
+import { selectInjectableRules } from "./doneCheck.js";
 import { splitGoal, taskIdFor } from "./taskGoal.js";
 
 const MAX_CHECKS = 4;
 const MAX_REASON = 700;
 
 export function doneNessRules(store: Store, repo?: string): Rule[] {
-  return selectActiveRules(store.listRules({ activeOnly: true }), repo, Number.MAX_SAFE_INTEGER)
+  return selectInjectableRules(store.listRules({ activeOnly: true }), repo, Number.MAX_SAFE_INTEGER)
     .filter((r) => r.decisionType === "done_ness")
     .slice(0, MAX_CHECKS);
 }

@@ -265,8 +265,8 @@ describe("extractRules: scope and strength", () => {
     const llm = llmWith((args) =>
       args.user.includes("repo: alpha")
         ? JSON.stringify([
-            { text: "rule strong in repo", strength: "strong", sourceIndexes: [0] },
-            { text: "rule with bogus strength", strength: "mega", sourceIndexes: [0] },
+            { text: "rule strong in repo", strength: "strong", sourceIndexes: [0, 1] },
+            { text: "rule with bogus strength", strength: "mega", sourceIndexes: [0, 1] },
           ])
         : "[]",
     );

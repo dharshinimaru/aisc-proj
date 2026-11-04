@@ -16,7 +16,7 @@ export const rule = (id: string, extra: Partial<Rule> = {}): Rule => ({
   text: `rule ${id}`,
   decisionType: "done_ness",
   scope: { kind: "global" },
-  timesSeen: 1,
+  timesSeen: 2,
   strength: "weak",
   lastSeen: "2026-03-01T00:00:00.000Z",
   sourceDecisionIds: [],

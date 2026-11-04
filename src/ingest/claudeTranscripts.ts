@@ -62,7 +62,13 @@ function parsePermission(v: unknown): ToolResult["permission"] | undefined {
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
+/** Repo names of personify's own worktrees; their sessions are about building personify, not the user's habits. */
+const OWN_WORKTREE = /^(d2-|pi-track-|personify-)/i;
+export const isOwnWorktreeRepo = (repo: string | undefined): boolean => !!repo && OWN_WORKTREE.test(repo);
+
 export interface ParseOptions {
+  /** Keep turns from personify's own worktrees (d2-*, pi-track-*, personify-*). Default false. */
+  includeOwnWorktrees?: boolean;
   /** Cap on tool_result text per result (default 600). Larger values only for the offline ceiling test. */
   maxToolResultChars?: number;
 }
@@ -165,7 +171,7 @@ export function parseTranscriptText(text: string, opts: ParseOptions = {}): Pars
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
       const t = parseLine(line, maxResult);
-      if (t) turns.push(t);
+      if (t && (opts.includeOwnWorktrees || !isOwnWorktreeRepo(t.repo))) turns.push(t);
     }
   } catch {
     // tolerate anything
