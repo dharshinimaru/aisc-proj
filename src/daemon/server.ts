@@ -180,7 +180,7 @@ export function startServer(opts: StartServerOptions = {}): Server {
   }
 
   const log = opts.log ?? (() => undefined);
-  const engine: EngineHandle | Promise<EngineHandle> = opts.engine ?? loadEngine();
+  const engine: EngineHandle | Promise<EngineHandle> = opts.engine ?? loadEngine(store);
   const deps: HandleDeps = { engine, timeouts: opts.timeouts, log, notifier: opts.notifier };
 
   const server = createServer(async (req, res) => {

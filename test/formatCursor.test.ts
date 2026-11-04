@@ -120,7 +120,23 @@ describe("format: stop", () => {
     expect(parse(out)).toStrictEqual({ followup_message: ANSWER });
   });
 
-  it.each(["allow", "deny", "inject", "escalate"] as const)("%s -> no output", (k) => {
+  it("deny (done-check) -> followup_message with the reason", () => {
+    const out = format("stop", deny);
+    expect(out.exitCode).toBe(0);
+    expect(parse(out)).toStrictEqual({ followup_message: REASON });
+  });
+
+  it("deny with an empty or non-string reason fails open", () => {
+    expectNoOutput(format("stop", { action: "deny", reason: "" }));
+    expectNoOutput(format("stop", { action: "deny", reason: 7 as unknown as string }));
+  });
+
+  it("deny reason round-trips through JSON", () => {
+    const reason = 'Not done: "tests" failing\nrun npm test';
+    expect(parse(format("stop", { action: "deny", reason }))).toStrictEqual({ followup_message: reason });
+  });
+
+  it.each(["allow", "inject", "escalate"] as const)("%s -> no output", (k) => {
     expectNoOutput(format("stop", ALL_ACTIONS[k]!));
   });
 });

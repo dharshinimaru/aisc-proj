@@ -41,7 +41,33 @@ describe("formatClaudeCode: Stop", () => {
     expect(parse(out)).toStrictEqual({ decision: "block", reason: ANSWER });
   });
 
-  it.each(["escalate", "deny", "inject", "allow"] as const)("%s -> no output", (k) => {
+  it("deny (done-check) -> block decision with the reason, exit 0", () => {
+    const out = formatClaudeCode("Stop", deny);
+    expect(out.exitCode).toBe(0);
+    expect(out.stderr).toBeUndefined();
+    expect(parse(out)).toStrictEqual({ decision: "block", reason: REASON });
+  });
+
+  it("deny with stopHookActive true -> allow (never block twice)", () => {
+    expectNoOutput(formatClaudeCode("Stop", deny, { stopHookActive: true }));
+  });
+
+  it("deny with stopHookActive false/absent -> blocks", () => {
+    expect(parse(formatClaudeCode("Stop", deny, { stopHookActive: false }))).toStrictEqual({ decision: "block", reason: REASON });
+    expect(parse(formatClaudeCode("Stop", deny, {}))).toStrictEqual({ decision: "block", reason: REASON });
+  });
+
+  it("deny with an empty or non-string reason fails open", () => {
+    expectNoOutput(formatClaudeCode("Stop", { action: "deny", reason: "" }));
+    expectNoOutput(formatClaudeCode("Stop", { action: "deny", reason: 7 as unknown as string }));
+  });
+
+  it("deny reason with quotes/newlines round-trips through JSON", () => {
+    const reason = 'Not done: "tests" failing\nrun npm test';
+    expect(parse(formatClaudeCode("Stop", { action: "deny", reason }))).toStrictEqual({ decision: "block", reason });
+  });
+
+  it.each(["escalate", "inject", "allow"] as const)("%s -> no output", (k) => {
     expectNoOutput(formatClaudeCode("Stop", ALL_ACTIONS[k]!));
   });
 });

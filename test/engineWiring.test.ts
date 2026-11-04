@@ -195,3 +195,31 @@ describe("over HTTP", () => {
     expect(store.listEventsBySession(SID).map((e) => e.kind)).toEqual(["stop", "pre_tool"]);
   });
 });
+
+describe("done-check: engine deny on stop events", () => {
+  const doneCheck: EngineHandle = async () => ({ action: "deny", reason: "Not done: tests still failing." });
+
+  it("Claude Code Stop + deny -> block", async () => {
+    const res = await handleEvent(req("Stop", STOP), undefined, { engine: doneCheck });
+    expect(res).toEqual({ stdout: JSON.stringify({ decision: "block", reason: "Not done: tests still failing." }), exitCode: 0 });
+  });
+
+  it("Claude Code Stop + deny with stop_hook_active:true -> allow, even though the engine denies", async () => {
+    const res = await handleEvent(req("Stop", { ...STOP, stop_hook_active: true }), undefined, { engine: doneCheck });
+    expect(res).toEqual({ exitCode: 0 });
+  });
+
+  it("Cursor stop + deny -> followup_message", async () => {
+    const res = await handleEvent(
+      { agent: "cursor", nativeEvent: "stop", payload: { conversation_id: "c1", workspace_roots: ["/Users/someone/demo"], hook_event_name: "stop", status: "completed" } },
+      undefined,
+      { engine: doneCheck },
+    );
+    expect(res).toEqual({ stdout: JSON.stringify({ followup_message: "Not done: tests still failing." }), exitCode: 0 });
+  });
+
+  it("Codex stays watch-only: deny produces no output", async () => {
+    const res = await handleEvent({ agent: "codex", nativeEvent: "Stop", payload: STOP }, undefined, { engine: doneCheck });
+    expect(res).toEqual({ exitCode: 0 });
+  });
+});

@@ -29,6 +29,10 @@ export function formatClaudeCode(
         if (action.action === "answer" && nonEmpty(action.answer)) {
           return json({ decision: "block", reason: action.answer });
         }
+        // Done-check: the engine denies a premature stop; the reason tells the agent what is missing.
+        if (action.action === "deny" && nonEmpty(action.reason)) {
+          return json({ decision: "block", reason: action.reason });
+        }
         return { exitCode: 0 };
 
       case "PreToolUse": {

@@ -7,6 +7,7 @@
  */
 import { DECISION_EVENTS } from "../shared/api.js";
 import type { AgentEvent, HookAction } from "../shared/schema.js";
+import type { Store } from "./store.js";
 
 export type EngineHandle = (event: AgentEvent, raw: unknown) => Promise<HookAction>;
 
@@ -29,11 +30,23 @@ export const DEFAULT_TIMEOUTS: EngineTimeouts = {
 /** Local stand-in with the exact signature of the real engine. */
 export const stubHandle: EngineHandle = async () => ALLOW;
 
-/** Uses the real engine's `handle` if it exists, else the stub. Never rejects. */
-export async function loadEngine(): Promise<EngineHandle> {
+/**
+ * Uses the real engine's `handle` if it exists, else the stub. Never rejects.
+ * If the engine exports `configureEngine`, it is given the daemon's store so both share one connection.
+ */
+export async function loadEngine(store?: Store): Promise<EngineHandle> {
   try {
     const mod = (await import("../engine/index.js")) as Record<string, unknown>;
-    if (typeof mod.handle === "function") return mod.handle as EngineHandle;
+    if (typeof mod.handle === "function") {
+      if (store && typeof mod.configureEngine === "function") {
+        try {
+          (mod.configureEngine as (d: { store: Store }) => void)({ store });
+        } catch {
+          // engine keeps its own default deps
+        }
+      }
+      return mod.handle as EngineHandle;
+    }
   } catch {
     // engine failed to load: fall through to the stub
   }
