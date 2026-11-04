@@ -292,6 +292,10 @@ const TYPE_PRIORITY: DecisionType[] = ["destructive", "library_choice", "file_pl
 const READ_ONLY_DESC = /^\s*(Read|Glob|Grep|LS)(:|\s*$)/;
 const FILE_LIKE = /\S*[\\/]\S*|\S+\.[A-Za-z0-9]{1,6}\b\S*/g;
 
+/**
+ * Decision type from the AGENT side only (its question, options, or proposed action). Never pass the
+ * user's reply: the type is a model input and a baseline feature, so using the reply would leak the outcome.
+ */
 function classify(...texts: Array<string | undefined>): DecisionType {
   const hay = texts
     .filter((t): t is string => !!t && !READ_ONLY_DESC.test(t))
@@ -504,7 +508,7 @@ export function extractDecisions(
             const accepted = info.proposed !== undefined && chosen.toLowerCase() === info.proposed.toLowerCase();
             out.push({
               ...mk(turn, chosen),
-              type: classify(info.question, info.options.join(" "), answer.slice(0, 300)),
+              type: classify(info.question, info.options.join(" ")),
               options: info.options,
               ...(info.proposed ? { proposed: info.proposed } : {}),
               chosen,
@@ -570,7 +574,7 @@ export function extractDecisions(
         const revert = REVERT.test(text.slice(0, CORRECTION_ANY_WINDOW));
         out.push({
           ...mk(turn, text),
-          type: classify(info?.question, proposed, text.slice(0, 300)),
+          type: classify(info?.question, proposed),
           options: info?.options ?? [],
           ...(proposed ? { proposed } : {}),
           chosen: redactSummary(firstSentence(text)),
@@ -595,7 +599,7 @@ export function extractDecisions(
                 : redactSummary(firstSentence(text));
         out.push({
           ...mk(turn, text),
-          type: classify(info.question, info.options.join(" "), text.slice(0, 300)),
+          type: classify(info.question, info.options.join(" ")),
           options: info.options,
           ...(info.proposed ? { proposed: info.proposed } : {}),
           chosen,

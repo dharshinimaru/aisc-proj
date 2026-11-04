@@ -1242,3 +1242,138 @@ describe("extractDecisionsBySession / DecisionExtra side context", () => {
     });
   });
 });
+
+// ─── (5) type is derived from agent-side text only ────────────────────
+
+describe("extractDecisions / type depends only on agent-side text", () => {
+  const decisionIdOf = (uuid: string): string => sha1(`${SESSION}:${uuid}`);
+  const typeAt = (turns: Turn[], uuid: string): Decision["type"] | undefined =>
+    extractDecisions(turns).find((d) => d.id === decisionIdOf(uuid))?.type;
+  const askToolUse = (id: string): ToolUse => ({
+    id,
+    name: "AskUserQuestion",
+    input: { questions: [{ question: "Which cache?", options: [{ label: "Redis" }, { label: "In-memory" }] }] },
+  });
+
+  interface DecisionPath {
+    name: string;
+    /** Two human replies that differ only in words that would trigger other types. */
+    replies: [string, string];
+    /** uuids of turns whose decision type must match across the two replies. */
+    targets: string[];
+    build: (reply: string) => Turn[];
+  }
+
+  const DESTRUCTIVE_WORDS = "delete everything with rm -rf and force push";
+  const LIBRARY_WORDS = "install the redis library";
+
+  const paths: DecisionPath[] = [
+    {
+      name: "AskUserQuestion answer",
+      replies: [DESTRUCTIVE_WORDS, "ok go"],
+      targets: ["ask-r1"],
+      build: (reply) => [
+        human("ask-h1", "Pick a cache for the lookups"),
+        assistant("ask-a1", "Asking which cache to use.", [askToolUse("ask-q1")]),
+        toolResultTurn("ask-r1", "ask-q1", `"Which cache?"="${reply}"`),
+      ],
+    },
+    {
+      name: "text-question answer",
+      replies: [DESTRUCTIVE_WORDS, "ok go"],
+      targets: ["tq-h2"],
+      build: (reply) => [
+        human("tq-h1", "Add a cache for lookups"),
+        assistant("tq-a1", Q_REDIS),
+        human("tq-h2", reply),
+      ],
+    },
+    {
+      name: "correction after tool action",
+      replies: [`No, don't do that. ${DESTRUCTIVE_WORDS}`, "No, don't do that. Sounds good"],
+      targets: ["cr-h2"],
+      build: (reply) => [
+        human("cr-h1", "Tidy the test setup"),
+        assistant("cr-a1", "Running the suite.", [bash("cr-t1", "npm test")]),
+        human("cr-h2", reply),
+      ],
+    },
+    {
+      name: "soft correction",
+      replies: [`Sure, but instead of that, ${DESTRUCTIVE_WORDS}`, `Sure, but instead of that, ${LIBRARY_WORDS}`],
+      targets: ["sc-h2"],
+      build: (reply) => [
+        human("sc-h1", "Refactor the layer"),
+        assistant("sc-a1", "Editing the layer.", [edit("sc-t1", "/x/src/layer.ts")]),
+        human("sc-h2", reply),
+      ],
+    },
+    {
+      name: "interrupt",
+      replies: [`[Request interrupted by user for tool use] ${DESTRUCTIVE_WORDS}`, "[Request interrupted by user for tool use] ok go"],
+      targets: ["in-h2"],
+      build: (reply) => [
+        human("in-h1", "Run the tests"),
+        assistant("in-a1", "Running the suite.", [bash("in-t1", "npm test")]),
+        human("in-h2", reply),
+      ],
+    },
+    {
+      name: "move-on accept",
+      replies: [LIBRARY_WORDS, "sure"],
+      targets: ["mo-h2"],
+      build: (reply) => [
+        human("mo-h1", "Clean up the build output"),
+        assistant("mo-a1", "Removing the old build folder.", [bash("mo-t1", "rm -rf dist")]),
+        human("mo-h2", reply),
+      ],
+    },
+    {
+      // The permission result carries no user words; the reply is a trailing human turn,
+      // so both the permission decision and the trailing move-on decision are checked.
+      name: "user permission",
+      replies: [`${LIBRARY_WORDS}, then ${DESTRUCTIVE_WORDS}`, "ok go"],
+      targets: ["pm-p1", "pm-h2"],
+      build: (reply) => [
+        human("pm-h1", "Clean up the build output"),
+        assistant("pm-a1", "Removing the old build folder.", [bash("pm-t1", "rm -rf dist")]),
+        permissionTurn("pm-p1", "pm-t1", { decision: "accept", source: "user_temporary" }),
+        human("pm-h2", reply),
+      ],
+    },
+  ];
+
+  for (const path of paths) {
+    it(`${path.name}: decision type is identical for both human replies`, () => {
+      const first = path.build(path.replies[0]);
+      const second = path.build(path.replies[1]);
+      for (const uuid of path.targets) {
+        const a = typeAt(first, uuid);
+        expect(a, `no decision for ${uuid}`).toBeDefined();
+        expect(typeAt(second, uuid)).toBe(a);
+      }
+    });
+  }
+
+  describe("positive control: agent-side keywords still drive type", () => {
+    it("agent question 'Should I delete the old migration files?' yields destructive", () => {
+      const turns = [
+        human("pc-h1", "Clean up the old schema"),
+        assistant("pc-a1", "Should I delete the old migration files?"),
+        human("pc-h2", "ok go"),
+      ];
+      expect(typeAt(turns, "pc-h2")).toBe("destructive");
+    });
+
+    it("agent action 'npm install lodash' yields library_choice", () => {
+      const turns = [
+        human("pa-h1", "Set up the parser"),
+        assistant("pa-a1", "Installing it.", [bash("pa-t1", "npm install lodash")]),
+        human("pa-h2", "ok go"),
+      ];
+      const d = extractDecisions(turns).find((x) => x.id === decisionIdOf("pa-h2"));
+      expect(d?.proposed).toBe("Bash: npm install");
+      expect(d?.type).toBe("library_choice");
+    });
+  });
+});
