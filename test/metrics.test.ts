@@ -79,6 +79,16 @@ describe("metrics", () => {
     expect(sessionMetrics(store, "B").credentialEscalations).toBe(0);
   });
 
+  it("counts credential escalations from permission_request as well as pre_tool", async () => {
+    await tool("A", { tool_name: "Read", tool_input: { file_path: "/h/.ssh/id_rsa" } });
+    const perm = at("A", "permission_request", { tool: { name: "Bash", input: {} } });
+    const a = await handle(perm, { tool_name: "Bash", tool_input: { command: "cat .env" } });
+    expect(a.action).toBe("escalate");
+    await handle(at("A", "permission_request", { tool: { name: "Bash", input: {} } }), { tool_name: "Bash", tool_input: { command: "ls" } });
+    expect(sessionMetrics(store, "A").credentialEscalations).toBe(2);
+    expect(overallMetrics(store).credentialEscalations).toBe(2);
+  });
+
   it("counts labels for dist=0 records only", async () => {
     await tool("A", { tool_name: "Read", tool_input: { file_path: "a.ts" } });
     await tool("A", { tool_name: "Read", tool_input: { file_path: "b.ts" } });

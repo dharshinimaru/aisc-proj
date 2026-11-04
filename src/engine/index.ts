@@ -103,7 +103,7 @@ export async function handle(event: AgentEvent, raw: unknown): Promise<HookActio
     if ((event.kind === "pre_tool" || event.kind === "permission_request") && event.tool) {
       const hit = credentialEscalation({ tool: event.tool.name, input: rawToolInput(raw) });
       if (hit) {
-        if (d && event.kind === "pre_tool") shadow(d, event, features(d, event, { redLine: hit.rule }));
+        if (d) shadow(d, event, features(d, event, { redLine: hit.rule }));
         return {
           action: "escalate",
           question: redactSummary(`Agent wants credential/keychain access via ${event.tool.name} (${hit.rule}). Approve?`, 160),
