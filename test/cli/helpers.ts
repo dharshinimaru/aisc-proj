@@ -14,9 +14,12 @@ export function makeRepo(home: string, name: string): string {
   return root;
 }
 
-/** Write a minimal transcript whose first line carries `cwd`. */
-export function writeTranscript(env: CliEnv, project: string, session: string, cwd: string, lines: object[] = []): string {
-  const dir = join(env.claudeProjectsDir, project);
+/** Claude Code's project directory name for a working directory. */
+export const projectDirFor = (cwd: string): string => cwd.replace(/[^A-Za-z0-9]/g, "-");
+
+/** Write a minimal transcript into the project dir Claude Code would use for `cwd`. */
+export function writeTranscript(env: CliEnv, session: string, cwd: string, lines: object[] = []): string {
+  const dir = join(env.claudeProjectsDir, projectDirFor(cwd));
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${session}.jsonl`);
   const head = { type: "user", sessionId: session, cwd, timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: "hi" } };

@@ -1,15 +1,16 @@
 /**
- * Step 1: detect which agents are installed, how much Claude Code history exists, and which
- * git repos that history came from.
+ * Step 1: detect which agents are installed, how many Claude Code transcripts exist, and which
+ * git repos they belong to.
  *
- * Reads: directory listings, plus the first ~16KB of each Claude Code transcript to find its
- * working directory. Every transcript opened is written to the audit log first (which also
- * enforces the forbidden-path guard). Nothing is parsed into decisions here.
+ * COUNTS ONLY. Nothing is opened before the user consents (step 2): this step only lists
+ * directory entries and stats paths. Repos are found from the transcript project directory
+ * names (Claude Code names each one after the working directory it ran in), resolved against
+ * the real filesystem and then to a git root. No transcript file is read here, so there is
+ * nothing to audit-log yet.
  */
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, parse, resolve } from "node:path";
 import { findTranscriptFiles } from "../ingest/claudeTranscripts.js";
-import type { AuditLog } from "../ingest/privacy/audit.js";
 import { tildify } from "../ingest/privacy/paths.js";
 import type { CliEnv } from "./env.js";
 
@@ -21,16 +22,20 @@ export interface RepoInfo {
   transcripts: number;
 }
 
+export interface TranscriptRef {
+  file: string;
+  /** Git root of the project directory it lives in, if resolvable. */
+  root?: string;
+}
+
 export interface Detection {
   agents: { claudeCode: boolean; cursor: boolean; codex: boolean };
   claudeTranscripts: number;
   repos: RepoInfo[];
-  /** Transcripts whose working directory is not inside a git repo (never ingested). */
-  nonRepoTranscripts: number;
-  /** Transcripts with no readable working directory. */
-  unknownTranscripts: number;
-  /** Transcript → git root mapping, reused by the scan so headers are not re-read. */
-  mapped: TranscriptRepo[];
+  /** Transcripts whose project folder is not in a git repo, or no longer exists. Never ingested. */
+  otherTranscripts: number;
+  /** File list (names only, nothing opened); the scan uses it after consent. */
+  transcripts: TranscriptRef[];
 }
 
 export function findGitRoot(dir: string): string | undefined {
@@ -43,67 +48,56 @@ export function findGitRoot(dir: string): string | undefined {
   }
 }
 
-const HEAD_BYTES = 16 * 1024;
+const sanitize = (s: string): string => s.replace(/[^A-Za-z0-9]/g, "-");
 
-/** First `"cwd":"..."` in the head of a transcript, or undefined. */
-export function readTranscriptCwd(file: string): string | undefined {
-  let fd: number | undefined;
-  try {
-    fd = openSync(file, "r");
-    const buf = Buffer.alloc(Math.min(HEAD_BYTES, statSync(file).size));
-    const n = readSync(fd, buf, 0, buf.length, 0);
-    const m = /"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(buf.toString("utf8", 0, n));
-    if (!m) return undefined;
-    return JSON.parse(`"${m[1]}"`) as string;
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
-export interface TranscriptRepo {
-  file: string;
-  /** Git root, or undefined if not in a repo / unknown. */
-  root?: string;
-  cwd?: string;
-}
-
-/** Map every transcript to its git root. Audited, forbidden-path guarded (skips on throw). */
-export async function mapTranscripts(env: CliEnv, audit: AuditLog): Promise<TranscriptRepo[]> {
-  const files = await findTranscriptFiles(env.claudeProjectsDir);
-  const rootCache = new Map<string, string | undefined>();
-  const out: TranscriptRepo[] = [];
-  for (const file of files) {
+/**
+ * Invert Claude Code's project-dir naming ("/Users/me/my-app" → "-Users-me-my-app") by walking
+ * the real directory tree: at each level pick the entry whose sanitized name matches the next
+ * run of tokens. Directory listings only.
+ */
+export function decodeProjectDir(name: string, root: string = "/"): string | undefined {
+  if (!name.startsWith("-")) return undefined;
+  const tokens = name.slice(1).split("-");
+  const walk = (cur: string, i: number): string | undefined => {
+    if (i >= tokens.length) return cur;
+    let entries: string[];
     try {
-      audit.logFileRead(file, "detect: find transcript working directory");
+      entries = readdirSync(cur);
     } catch {
-      continue; // forbidden: skip, never read
+      return undefined;
     }
-    const cwd = readTranscriptCwd(file);
-    if (!cwd) {
-      out.push({ file });
-      continue;
+    for (let k = tokens.length; k > i; k--) {
+      const want = tokens.slice(i, k).join("-");
+      for (const e of entries) {
+        if (sanitize(e) !== want) continue;
+        const found = walk(join(cur, e), k);
+        if (found) return found;
+      }
     }
-    if (!rootCache.has(cwd)) rootCache.set(cwd, existsSync(cwd) ? findGitRoot(cwd) : undefined);
-    const root = rootCache.get(cwd);
-    out.push({ file, cwd, ...(root ? { root } : {}) });
-  }
-  return out;
+    return undefined;
+  };
+  return walk(root, 0);
 }
 
-export async function detect(env: CliEnv, audit: AuditLog): Promise<Detection> {
-  const mapped = await mapTranscripts(env, audit);
+export async function detect(env: CliEnv): Promise<Detection> {
+  const files = await findTranscriptFiles(env.claudeProjectsDir);
+  const rootByDir = new Map<string, string | undefined>();
+  const transcripts: TranscriptRef[] = [];
   const byRoot = new Map<string, number>();
-  let nonRepo = 0;
-  let unknown = 0;
-  for (const t of mapped) {
-    if (!t.cwd) unknown++;
-    else if (!t.root) nonRepo++;
-    else byRoot.set(t.root, (byRoot.get(t.root) ?? 0) + 1);
+  let other = 0;
+  for (const file of files) {
+    const dir = dirname(file);
+    if (!rootByDir.has(dir)) {
+      const cwd = decodeProjectDir(parse(dir).base, parse(dir).root);
+      rootByDir.set(dir, cwd ? findGitRoot(cwd) : undefined);
+    }
+    const root = rootByDir.get(dir);
+    transcripts.push(root ? { file, root } : { file });
+    if (root) byRoot.set(root, (byRoot.get(root) ?? 0) + 1);
+    else other++;
   }
   const repos = [...byRoot]
-    .map(([root, transcripts]) => ({ root, name: parse(root).base, transcripts }))
+    .map(([root, n]) => ({ root, name: parse(root).base, transcripts: n }))
     .sort((a, b) => b.transcripts - a.transcripts || a.root.localeCompare(b.root));
   return {
     agents: {
@@ -111,11 +105,10 @@ export async function detect(env: CliEnv, audit: AuditLog): Promise<Detection> {
       cursor: existsSync(env.cursorDir),
       codex: existsSync(env.codexDir),
     },
-    claudeTranscripts: mapped.length,
+    claudeTranscripts: files.length,
     repos,
-    nonRepoTranscripts: nonRepo,
-    unknownTranscripts: unknown,
-    mapped,
+    otherTranscripts: other,
+    transcripts,
   };
 }
 
@@ -123,17 +116,16 @@ export function renderDetection(d: Detection, env: CliEnv): string[] {
   const mark = (b: boolean): string => (b ? "found" : "not found");
   const lines = [
     "Step 1/7  Detect",
-    "  (Lists transcript files and reads only the working-directory field at the start of each to",
-    "   group them by repo. Nothing is parsed or stored. Each file touched is in the audit log.)",
-    `  Claude Code  ${mark(d.agents.claudeCode)}   ${d.claudeTranscripts} transcript${d.claudeTranscripts === 1 ? "" : "s"} (history can be learned from)`,
+    "  (Counts only. No transcript has been opened; that only happens after you agree in step 2.)",
+    `  Claude Code  ${mark(d.agents.claudeCode)}   ${d.claudeTranscripts} transcript${d.claudeTranscripts === 1 ? "" : "s"}`,
     `  Cursor       ${mark(d.agents.cursor)}   (hooks only; history is not read)`,
     `  Codex        ${mark(d.agents.codex)}   (hooks only; history is not read)`,
     `  Git repos with Claude Code history: ${d.repos.length}`,
   ];
   for (const r of d.repos.slice(0, 15)) lines.push(`    ${tildify(r.root, env.home).padEnd(48)} ${r.transcripts} transcript${r.transcripts === 1 ? "" : "s"}`);
   if (d.repos.length > 15) lines.push(`    ...and ${d.repos.length - 15} more`);
-  if (d.nonRepoTranscripts + d.unknownTranscripts > 0) {
-    lines.push(`  ${d.nonRepoTranscripts + d.unknownTranscripts} transcript(s) are outside a git repo and will be skipped.`);
+  if (d.otherTranscripts > 0) {
+    lines.push(`  ${d.otherTranscripts} transcript(s) are outside a git repo (or their folder is gone) and will be skipped.`);
   }
   return lines;
 }

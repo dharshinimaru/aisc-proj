@@ -104,8 +104,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   io.print();
 
   // 1. Detect
-  const audit = createAuditLog({ path: env.auditPath });
-  const detection = await detect(env, audit);
+  const detection = await detect(env);
   for (const l of renderDetection(detection, env)) io.print(l);
   const anyAgent = Object.values(detection.agents).some(Boolean);
   if (!anyAgent) {
@@ -115,7 +114,8 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   }
   io.print();
 
-  // 2. Consent + repos
+  // 2. Consent + repos (the audit log is only created once something is actually read)
+  const audit = createAuditLog({ path: env.auditPath });
   const consent = await consentStep(io, detection.repos, env);
   if (!consent.consented) return empty;
   io.print();

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { LlmClient } from "../../src/engine/llm.js";
 import { createAuditLog } from "../../src/ingest/privacy/audit.js";
 import { detect } from "../../src/cli/detect.js";
+import { projectDirFor } from "./helpers.js";
 import { persistLearned, scan, scrubDecision } from "../../src/cli/scan.js";
 import { openStore } from "../../src/daemon/store.js";
 import { makeRepo, tempHome } from "./helpers.js";
@@ -12,9 +13,9 @@ const FIXTURE = new URL("../fixtures/transcripts/correction.jsonl", import.meta.
 let t: ReturnType<typeof tempHome>;
 afterEach(() => t?.cleanup());
 
-function seed(cwd: string, project: string, session: string): string {
+function seed(cwd: string, _project: string, session: string): string {
   const raw = readFileSync(FIXTURE, "utf8").replaceAll("/home/test/proj-alpha", cwd).replaceAll("sess-alpha-0001", session);
-  const dir = join(t.env.claudeProjectsDir, project);
+  const dir = join(t.env.claudeProjectsDir, projectDirFor(cwd));
   mkdirSync(dir, { recursive: true });
   const f = join(dir, `${session}.jsonl`);
   writeFileSync(f, raw);
@@ -40,7 +41,7 @@ describe("scan", () => {
     seed(inc, "p1", "s1b"); // two decisions of one type are needed to form a rule cluster
     seed(exc, "p2", "s2");
     const audit = createAuditLog({ path: t.env.auditPath });
-    const detection = await detect(t.env, audit);
+    const detection = await detect(t.env);
     const calls: string[] = [];
     const r = await scan({ env: t.env, audit, detection, includedRepos: [inc], llm: mockLlm(calls) });
 
@@ -72,7 +73,7 @@ describe("scan", () => {
     const repo = makeRepo(t.home, "r");
     seed(repo, "p1", "s1");
     const audit = createAuditLog({ path: t.env.auditPath });
-    const detection = await detect(t.env, audit);
+    const detection = await detect(t.env);
     const calls: string[] = [];
     const r = await scan({ env: t.env, audit, detection, includedRepos: [], llm: mockLlm(calls) });
     expect(r.decisions).toEqual([]);
@@ -85,7 +86,7 @@ describe("scan", () => {
     const repo = makeRepo(t.home, "r");
     seed(repo, "p1", "s1");
     const audit = createAuditLog({ path: t.env.auditPath });
-    const detection = await detect(t.env, audit);
+    const detection = await detect(t.env);
     const r = await scan({ env: t.env, audit, detection, includedRepos: [repo] });
     expect(r.decisions.length).toBeGreaterThan(0);
     expect(r.rules).toEqual([]);
@@ -100,7 +101,7 @@ describe("scan", () => {
     mkdirSync(t.env.personifyDir, { recursive: true });
     writeFileSync(t.env.intentIgnorePath, "x".repeat(70 * 1024)); // oversized → load error → ignore all
     const audit = createAuditLog({ path: t.env.auditPath });
-    const detection = await detect(t.env, audit);
+    const detection = await detect(t.env);
     const r = await scan({ env: t.env, audit, detection, includedRepos: [repo] });
     expect(r.stats.transcriptsRead).toBe(0);
   });

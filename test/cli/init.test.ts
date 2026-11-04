@@ -7,7 +7,7 @@ import { scriptedPrompter } from "../../src/cli/io.js";
 import { isInstalled } from "../../src/daemon/install/claudeCode.js";
 import { openStore } from "../../src/daemon/store.js";
 import type { LlmClient } from "../../src/engine/llm.js";
-import { makeRepo, tempHome } from "./helpers.js";
+import { makeRepo, projectDirFor, tempHome } from "./helpers.js";
 
 const FIXTURE = new URL("../fixtures/transcripts/correction.jsonl", import.meta.url);
 let t: ReturnType<typeof tempHome>;
@@ -30,8 +30,8 @@ function seed(): string {
   const repo = makeRepo(t.home, "myapp");
   for (const s of ["a1", "a2"]) {
     const raw = readFileSync(FIXTURE, "utf8").replaceAll("/home/test/proj-alpha", repo).replaceAll("sess-alpha-0001", s);
-    mkdirSync(join(t.env.claudeProjectsDir, "p"), { recursive: true });
-    writeFileSync(join(t.env.claudeProjectsDir, "p", `${s}.jsonl`), raw);
+    mkdirSync(join(t.env.claudeProjectsDir, projectDirFor(repo)), { recursive: true });
+    writeFileSync(join(t.env.claudeProjectsDir, projectDirFor(repo), `${s}.jsonl`), raw);
   }
   mkdirSync(t.env.claudeDir, { recursive: true });
   writeFileSync(t.env.claudeSettingsPath, JSON.stringify({ model: "x" }));
@@ -83,6 +83,7 @@ describe("personify init", () => {
     const r = await runInit({ io: scriptedPrompter(["n"]), env: t.env, daemon: daemon([]), llm: () => llm });
     expect(r.completed).toBe(false);
     expect(existsSync(t.env.dbPath)).toBe(false);
+    expect(existsSync(t.env.auditPath)).toBe(false); // nothing was opened, so nothing was logged
     expect(readFileSync(t.env.claudeSettingsPath, "utf8")).toBe(before);
   });
 

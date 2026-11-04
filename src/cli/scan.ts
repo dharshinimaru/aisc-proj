@@ -71,7 +71,7 @@ export interface ScanOptions {
 export async function scan(opts: ScanOptions): Promise<ScanResult> {
   const { env, audit, detection, includedRepos } = opts;
   const ignoreByRoot = new Map<string, IntentIgnore>();
-  const eligible = detection.mapped.filter((t) => {
+  const eligible = detection.transcripts.filter((t) => {
     if (!t.root) return false;
     let ig = ignoreByRoot.get(t.root);
     if (!ig) {
@@ -102,7 +102,7 @@ export async function scan(opts: ScanOptions): Promise<ScanResult> {
 
   const stats = {
     transcriptsRead: read,
-    transcriptsSkipped: detection.mapped.length - read,
+    transcriptsSkipped: detection.transcripts.length - read,
     sessionsWithDecisions: sessions,
     reposScanned: new Set(eligible.map((t) => t.root)).size,
   };
