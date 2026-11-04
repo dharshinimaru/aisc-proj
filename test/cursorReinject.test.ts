@@ -97,11 +97,11 @@ async function postEvent(baseUrl: string, body: unknown): Promise<{ status: numb
 }
 
 describe("cursor post-compaction re-injection (handleEvent)", () => {
-  it("preCompact then postToolUse injects exactly once", () => {
+  it("preCompact then postToolUse injects exactly once", async () => {
     const store = startedStore();
-    expect(handleEvent(cursorReq("preCompact", preCompact(SID_A)), store)).toEqual({ exitCode: 0 });
+    expect(await handleEvent(cursorReq("preCompact", preCompact(SID_A)), store)).toEqual({ exitCode: 0 });
 
-    const first = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    const first = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
     expect(first.exitCode).toBe(0);
     expect(first.stdout).toBeDefined();
     const ctx = injectedContext(first);
@@ -109,47 +109,47 @@ describe("cursor post-compaction re-injection (handleEvent)", () => {
     expect(ctx!.length).toBeGreaterThan(0);
     expect(Object.keys(JSON.parse(first.stdout!))).toEqual(["additional_context"]);
 
-    const second = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    const second = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
     expect(second.stdout).toBeUndefined();
     expect(second.exitCode).toBe(0);
     store.close();
   });
 
-  it("is per session: compaction in A does not inject into B, and A still injects afterward", () => {
+  it("is per session: compaction in A does not inject into B, and A still injects afterward", async () => {
     const store = startedStore();
-    handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
+    await handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
 
-    const b = handleEvent(cursorReq("postToolUse", postTool(SID_B)), store);
+    const b = await handleEvent(cursorReq("postToolUse", postTool(SID_B)), store);
     expect(b.stdout).toBeUndefined();
 
-    const a = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    const a = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
     expect(injectedContext(a)?.length).toBeGreaterThan(0);
     store.close();
   });
 
-  it("postToolUse with no prior preCompact does not inject", () => {
+  it("postToolUse with no prior preCompact does not inject", async () => {
     const store = startedStore();
-    const res = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    const res = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
     expect(res).toEqual({ exitCode: 0 });
     store.close();
   });
 
-  it("two preCompacts followed by one postToolUse still injects only once", () => {
+  it("two preCompacts followed by one postToolUse still injects only once", async () => {
     const store = startedStore();
-    handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
-    handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
+    await handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
+    await handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
 
-    const first = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    const first = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
     expect(injectedContext(first)?.length).toBeGreaterThan(0);
 
-    const second = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    const second = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
     expect(second.stdout).toBeUndefined();
     store.close();
   });
 
-  it("non-postToolUse events between preCompact and postToolUse do not consume the flag", () => {
+  it("non-postToolUse events between preCompact and postToolUse do not consume the flag", async () => {
     const store = startedStore();
-    handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
+    await handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
 
     const between: Array<[string, Record<string, unknown>]> = [
       ["preToolUse", base(SID_A, { tool_name: "Read", tool_input: { file_path: "/a" } })],
@@ -170,18 +170,18 @@ describe("cursor post-compaction re-injection (handleEvent)", () => {
       ],
     ];
     for (const [name, payload] of between) {
-      const res = handleEvent(cursorReq(name, payload), store);
+      const res = await handleEvent(cursorReq(name, payload), store);
       expect(res.stdout, `${name} must not inject`).toBeUndefined();
     }
 
-    const post = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    const post = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
     expect(injectedContext(post)?.length).toBeGreaterThan(0);
     store.close();
   });
 
-  it("preCompact itself returns no stdout and exit 0, and the event is still stored", () => {
+  it("preCompact itself returns no stdout and exit 0, and the event is still stored", async () => {
     const store = startedStore();
-    const res = handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
+    const res = await handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
     expect(res.stdout).toBeUndefined();
     expect(res.exitCode).toBe(0);
 
@@ -190,10 +190,10 @@ describe("cursor post-compaction re-injection (handleEvent)", () => {
     store.close();
   });
 
-  it("events on the postToolUse path are still stored when injecting", () => {
+  it("events on the postToolUse path are still stored when injecting", async () => {
     const store = startedStore();
-    handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
-    handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    await handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
+    await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
 
     const events = store.listEventsBySession(SID_A);
     expect(events.map((e) => e.kind)).toEqual(["pre_compact", "post_tool"]);
@@ -201,14 +201,14 @@ describe("cursor post-compaction re-injection (handleEvent)", () => {
     store.close();
   });
 
-  it("no store passed: no crash, no inject", () => {
-    expect(handleEvent(cursorReq("preCompact", preCompact(SID_A)))).toEqual({ exitCode: 0 });
-    expect(handleEvent(cursorReq("postToolUse", postTool(SID_A)))).toEqual({ exitCode: 0 });
+  it("no store passed: no crash, no inject", async () => {
+    expect(await handleEvent(cursorReq("preCompact", preCompact(SID_A)))).toEqual({ exitCode: 0 });
+    expect(await handleEvent(cursorReq("postToolUse", postTool(SID_A)))).toEqual({ exitCode: 0 });
   });
 
-  it("store.consumeCompacted throws: returns exit 0 with no stdout, no crash", () => {
+  it("store.consumeCompacted throws: returns exit 0 with no stdout, no crash", async () => {
     const store = startedStore();
-    handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
+    await handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
     const flaky: Store = {
       ...store,
       consumeCompacted: () => {
@@ -216,14 +216,16 @@ describe("cursor post-compaction re-injection (handleEvent)", () => {
       },
     };
     let res: { exitCode: number; stdout?: string } | undefined;
-    expect(() => {
-      res = handleEvent(cursorReq("postToolUse", postTool(SID_A)), flaky);
-    }).not.toThrow();
+    await expect(
+      (async () => {
+        res = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), flaky);
+      })(),
+    ).resolves.toBeUndefined();
     expect(res).toEqual({ exitCode: 0 });
     store.close();
   });
 
-  it("store.setCompacted throws on preCompact: returns exit 0, no crash", () => {
+  it("store.setCompacted throws on preCompact: returns exit 0, no crash", async () => {
     const store = startedStore();
     const flaky: Store = {
       ...store,
@@ -232,33 +234,35 @@ describe("cursor post-compaction re-injection (handleEvent)", () => {
       },
     };
     let res: { exitCode: number; stdout?: string } | undefined;
-    expect(() => {
-      res = handleEvent(cursorReq("preCompact", preCompact(SID_A)), flaky);
-    }).not.toThrow();
+    await expect(
+      (async () => {
+        res = await handleEvent(cursorReq("preCompact", preCompact(SID_A)), flaky);
+      })(),
+    ).resolves.toBeUndefined();
     expect(res).toEqual({ exitCode: 0 });
     store.close();
   });
 
-  it("inject with no stdout re-arms the flag so it fires on the next postToolUse", () => {
+  it("inject with no stdout re-arms the flag so it fires on the next postToolUse", async () => {
     const store = startedStore();
-    handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
+    await handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
 
     // First call yields an empty context: formatter produces no stdout, so the flag must be restored.
     vi.mocked(buildReinjectContext).mockReturnValueOnce("");
-    const empty = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    const empty = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
     expect(empty).toEqual({ exitCode: 0 });
 
-    const retry = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    const retry = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
     expect(injectedContext(retry)?.length).toBeGreaterThan(0);
 
-    const after = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    const after = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
     expect(after.stdout).toBeUndefined();
     store.close();
   });
 
-  it("Claude Code PreCompact then PostToolUse does not inject", () => {
+  it("Claude Code PreCompact then PostToolUse does not inject", async () => {
     const store = startedStore();
-    const pre = handleEvent(
+    const pre = await handleEvent(
       {
         agent: "claude_code",
         nativeEvent: "PreCompact",
@@ -268,7 +272,7 @@ describe("cursor post-compaction re-injection (handleEvent)", () => {
     );
     expect(pre.stdout).toBeUndefined();
 
-    const post = handleEvent(
+    const post = await handleEvent(
       {
         agent: "claude_code",
         nativeEvent: "PostToolUse",
@@ -310,7 +314,7 @@ describe("cursor post-compaction re-injection (HTTP round trip)", () => {
 });
 
 describe("store: setCompacted / consumeCompacted", () => {
-  it("returns true once after set, then false", () => {
+  it("returns true once after set, then false", async () => {
     const store = startedStore();
     store.setCompacted("s1", true);
     expect(store.consumeCompacted("s1")).toBe(true);
@@ -318,13 +322,13 @@ describe("store: setCompacted / consumeCompacted", () => {
     store.close();
   });
 
-  it("returns false for an unknown session", () => {
+  it("returns false for an unknown session", async () => {
     const store = startedStore();
     expect(store.consumeCompacted("never-seen")).toBe(false);
     store.close();
   });
 
-  it("setting false clears a pending flag", () => {
+  it("setting false clears a pending flag", async () => {
     const store = startedStore();
     store.setCompacted("s1", true);
     store.setCompacted("s1", false);
@@ -332,7 +336,7 @@ describe("store: setCompacted / consumeCompacted", () => {
     store.close();
   });
 
-  it("setting true twice still yields a single consume", () => {
+  it("setting true twice still yields a single consume", async () => {
     const store = startedStore();
     store.setCompacted("s1", true);
     store.setCompacted("s1", true);
@@ -341,7 +345,7 @@ describe("store: setCompacted / consumeCompacted", () => {
     store.close();
   });
 
-  it("flags are isolated per session", () => {
+  it("flags are isolated per session", async () => {
     const store = startedStore();
     store.setCompacted("s1", true);
     expect(store.consumeCompacted("s2")).toBe(false);
@@ -349,7 +353,7 @@ describe("store: setCompacted / consumeCompacted", () => {
     store.close();
   });
 
-  it("flag persists across close and reopen of a file database", () => {
+  it("flag persists across close and reopen of a file database", async () => {
     const path = join(tmpDir(), "persist.db");
     const first = openStore(path);
     first.setCompacted("s-persist", true);
@@ -363,7 +367,7 @@ describe("store: setCompacted / consumeCompacted", () => {
 });
 
 describe("store: migration v1 -> v2", () => {
-  it("upgrades a v1 database, keeps existing events, and adds session_flags", () => {
+  it("upgrades a v1 database, keeps existing events, and adds session_flags", async () => {
     const path = join(tmpDir(), "v1.db");
 
     const event: AgentEvent = {
@@ -383,7 +387,7 @@ describe("store: migration v1 -> v2", () => {
     seed.close();
 
     const raw = new Database(path);
-    raw.exec("DROP TABLE session_flags");
+    raw.exec("DROP TABLE session_flags; DROP TABLE inbox;");
     raw.pragma("user_version = 1");
     expect(raw.pragma("user_version", { simple: true })).toBe(1);
     const tablesBefore = raw
@@ -399,23 +403,23 @@ describe("store: migration v1 -> v2", () => {
     upgraded.close();
 
     const check = new Database(path, { readonly: true });
-    expect(check.pragma("user_version", { simple: true })).toBe(2);
+    expect(check.pragma("user_version", { simple: true })).toBe(3);
     const tables = check
       .prepare("SELECT name FROM sqlite_master WHERE type='table'")
       .all() as { name: string }[];
-    expect(tables.map((t) => t.name)).toContain("session_flags");
+    expect(tables.map((t) => t.name)).toEqual(expect.arrayContaining(["session_flags", "inbox"]));
     check.close();
   });
 });
 
 describe("privacy: re-injection and flag storage", () => {
-  it("neither the inject output nor session_flags contain prompt text", () => {
+  it("neither the inject output nor session_flags contain prompt text", async () => {
     const path = join(tmpDir(), "privacy.db");
     const store = openStore(path);
 
-    handleEvent(cursorReq("beforeSubmitPrompt", prompt(SID_A)), store);
-    handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
-    const res = handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
+    await handleEvent(cursorReq("beforeSubmitPrompt", prompt(SID_A)), store);
+    await handleEvent(cursorReq("preCompact", preCompact(SID_A)), store);
+    const res = await handleEvent(cursorReq("postToolUse", postTool(SID_A)), store);
 
     expect(res.stdout).toBeDefined();
     expect(res.stdout).not.toContain("SECRET-PROMPT");

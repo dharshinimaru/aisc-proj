@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { request } from "node:http";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { startServer, handleEvent, decide, MAX_BODY_BYTES } from "../src/daemon/server.js";
+import { startServer, handleEvent, MAX_BODY_BYTES } from "../src/daemon/server.js";
 import { openStore, type Store } from "../src/daemon/store.js";
 import type { AgentEvent } from "../src/shared/schema.js";
 
@@ -353,20 +353,20 @@ describe("server lifecycle", () => {
   });
 });
 
-describe("handleEvent (unit)", () => {
-  it("returns {exitCode:0} for an allowed PreToolUse and stores the event", () => {
+describe("handleEvent (unit)", async () => {
+  it("returns {exitCode:0} for an allowed PreToolUse and stores the event", async () => {
     const store = openStore(":memory:");
-    const res = handleEvent(eventRequest("PreToolUse", PAYLOADS.PreToolUse) as never, store);
+    const res = await handleEvent(eventRequest("PreToolUse", PAYLOADS.PreToolUse) as never, store);
     expect(res).toEqual({ exitCode: 0 });
     expect(store.listEventsBySession(SID).length).toBe(1);
     store.close();
   });
 
-  it("works without a store", () => {
-    expect(handleEvent(eventRequest("Stop", PAYLOADS.Stop) as never)).toEqual({ exitCode: 0 });
+  it("works without a store", async () => {
+    expect(await handleEvent(eventRequest("Stop", PAYLOADS.Stop) as never)).toEqual({ exitCode: 0 });
   });
 
-  it("never throws on garbage input", () => {
+  it("never throws on garbage input", async () => {
     const garbage: unknown[] = [
       undefined,
       null,
@@ -384,32 +384,18 @@ describe("handleEvent (unit)", () => {
       { agent: "cursor", nativeEvent: "preToolUse", payload: {} },
     ];
     for (const g of garbage) {
-      expect(() => handleEvent(g as never)).not.toThrow();
-      expect(handleEvent(g as never)).toEqual({ exitCode: 0 });
+      await expect(handleEvent(g as never)).resolves.toBeDefined();
+      expect(await handleEvent(g as never)).toEqual({ exitCode: 0 });
     }
   });
 
-  it("never throws when the store throws", () => {
+  it("never throws when the store throws", async () => {
     const badStore = {
       insertEvent: () => {
         throw new Error("boom");
       },
     } as unknown as Store;
-    expect(handleEvent(eventRequest("PreToolUse", PAYLOADS.PreToolUse) as never, badStore)).toEqual({ exitCode: 0 });
-  });
-});
-
-describe("decide", () => {
-  it("returns allow", () => {
-    const event = {
-      id: "e1",
-      agent: "claude_code",
-      kind: "pre_tool",
-      sessionId: SID,
-      timestamp: new Date().toISOString(),
-      cwd: CWD,
-    } as AgentEvent;
-    expect(decide(event)).toEqual({ action: "allow" });
+    expect(await handleEvent(eventRequest("PreToolUse", PAYLOADS.PreToolUse) as never, badStore)).toEqual({ exitCode: 0 });
   });
 });
 

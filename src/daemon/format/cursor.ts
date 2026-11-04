@@ -89,6 +89,10 @@ export function format(nativeEvent: string, action: HookAction): NativeHookOutpu
         if (action.action === "answer" && nonEmpty(action.answer)) {
           return json({ followup_message: action.answer });
         }
+        // Done-check deny: send the reason back as the follow-up so the agent keeps working.
+        if (action.action === "deny" && nonEmpty(action.reason)) {
+          return json({ followup_message: action.reason });
+        }
         return { exitCode: 0 };
 
       // sessionEnd, afterShellExecution, afterMCPExecution, afterFileEdit,

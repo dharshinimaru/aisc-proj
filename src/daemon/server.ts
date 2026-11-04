@@ -12,7 +12,17 @@ import { normalizeClaudeCode } from "./normalize/claudeCode.js";
 import { formatClaudeCode } from "./format/claudeCode.js";
 import { normalize as normalizeCursor } from "./normalize/cursor.js";
 import { format as formatCursor } from "./format/cursor.js";
+import { acquirePidfile, removePidfile } from "./lifecycle.js";
+import { escalate, type Notifier } from "./escalate.js";
 import { buildReinjectContext } from "./contextKeeper.js";
+import {
+  DEFAULT_TIMEOUTS,
+  loadEngine,
+  runEngine,
+  stubHandle,
+  type EngineHandle,
+  type EngineTimeouts,
+} from "./engine.js";
 
 const VERSION = "0.0.1";
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -25,6 +35,22 @@ export interface StartServerOptions {
   store?: Store;
   /** Path for the store when none is injected. Omit for the default path. */
   dbPath?: string;
+  /** Engine `handle`. Omit to load src/engine (falls back to an allow stub). */
+  engine?: EngineHandle;
+  /** Engine deadlines. Defaults: decision events 4s, observe events 300ms. */
+  timeouts?: EngineTimeouts;
+  /** Diagnostics sink. Never receives payloads or prompt text. */
+  log?: (msg: string) => void;
+  /** Escalation notifier (tests). Defaults to osascript + optional Slack webhook. */
+  notifier?: Notifier;
+}
+
+/** What handleEvent needs besides the request and store. */
+export interface HandleDeps {
+  engine?: EngineHandle | Promise<EngineHandle>;
+  timeouts?: EngineTimeouts;
+  log?: (msg: string) => void;
+  notifier?: Notifier;
 }
 
 class BodyTooLargeError extends Error {}
@@ -45,16 +71,33 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** SEAM: the engine plugs in here. Watch-only until then. */
-export function decide(_event: AgentEvent): HookAction {
-  return { action: "allow" };
+/** normalize -> engine.handle(event, raw) -> HookAction, with a deadline. Fails open. */
+async function decide(
+  event: AgentEvent,
+  req: EventRequest,
+  deps: HandleDeps,
+  store: Store | undefined,
+): Promise<HookAction> {
+  const action = await runEngine(
+    deps.engine ?? stubHandle,
+    event,
+    req.payload,
+    req.nativeEvent,
+    deps.timeouts ?? DEFAULT_TIMEOUTS,
+    (reason) => deps.log?.(`engine ${reason} event=${req.nativeEvent} kind=${event.kind}`),
+  );
+  if (action.action === "escalate") {
+    // Inbox row is written synchronously; notifications run in the background.
+    void escalate(action, event, store, { notifier: deps.notifier, log: deps.log });
+  }
+  return action;
 }
 
 /**
  * Cursor has no compact -> SessionStart path. preCompact sets a persisted flag;
  * the next postToolUse consumes it (exactly once) and injects re-anchoring context.
  */
-function handleCursor(req: EventRequest, store?: Store): EventResponse {
+async function handleCursor(req: EventRequest, store: Store | undefined, deps: HandleDeps): Promise<EventResponse> {
   const event = normalizeCursor(req.nativeEvent, req.payload);
   if (!event) return NOOP;
   try {
@@ -77,7 +120,7 @@ function handleCursor(req: EventRequest, store?: Store): EventResponse {
   } catch {
     consumed = false;
   }
-  if (!consumed) return formatCursor(req.nativeEvent, decide(event));
+  if (!consumed) return formatCursor(req.nativeEvent, await decide(event, req, deps, store));
 
   let out: EventResponse = NOOP;
   try {
@@ -100,10 +143,14 @@ function handleCursor(req: EventRequest, store?: Store): EventResponse {
 }
 
 /** Never throws; any failure yields an allow no-op. */
-export function handleEvent(req: EventRequest, store?: Store): EventResponse {
+export async function handleEvent(
+  req: EventRequest,
+  store?: Store,
+  deps: HandleDeps = {},
+): Promise<EventResponse> {
   try {
     if (req && req.agent === "cursor" && typeof req.nativeEvent === "string") {
-      return handleCursor(req, store);
+      return await handleCursor(req, store, deps);
     }
     if (!req || req.agent !== "claude_code" || typeof req.nativeEvent !== "string") return NOOP;
     const event = normalizeClaudeCode(req.nativeEvent, req.payload);
@@ -115,7 +162,7 @@ export function handleEvent(req: EventRequest, store?: Store): EventResponse {
     }
     const p = req.payload as Record<string, unknown> | null;
     const stopHookActive = p?.stop_hook_active === true;
-    return formatClaudeCode(req.nativeEvent, decide(event), { stopHookActive });
+    return formatClaudeCode(req.nativeEvent, await decide(event, req, deps, store), { stopHookActive });
   } catch {
     return NOOP;
   }
@@ -131,6 +178,10 @@ export function startServer(opts: StartServerOptions = {}): Server {
       store = undefined; // run without persistence rather than fail
     }
   }
+
+  const log = opts.log ?? (() => undefined);
+  const engine: EngineHandle | Promise<EngineHandle> = opts.engine ?? loadEngine(store);
+  const deps: HandleDeps = { engine, timeouts: opts.timeouts, log, notifier: opts.notifier };
 
   const server = createServer(async (req, res) => {
     try {
@@ -150,7 +201,7 @@ export function startServer(opts: StartServerOptions = {}): Server {
           }
           return send(res, 400, { error: "bad request" });
         }
-        return send(res, 200, handleEvent(parsed, store));
+        return send(res, 200, await handleEvent(parsed, store, deps));
       }
       send(res, 404, { error: "not found" });
     } catch {
@@ -178,6 +229,29 @@ export function startServer(opts: StartServerOptions = {}): Server {
 
 const isEntry = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
 if (isEntry) {
-  startServer();
-  console.error(`personify daemon listening on 127.0.0.1:${process.env.PERSONIFY_PORT ?? DEFAULT_PORT}`);
+  const stamp = (m: string) => console.error(`${new Date().toISOString()} ${m}`);
+  const port = Number(process.env.PERSONIFY_PORT ?? DEFAULT_PORT);
+  try {
+    acquirePidfile();
+  } catch (e) {
+    stamp(`not starting: ${(e as Error).message}`);
+    process.exit(1);
+  }
+  const server = startServer({ port, log: stamp });
+  server.on("listening", () => stamp(`listening on 127.0.0.1:${port} pid=${process.pid}`));
+  server.on("error", (e) => {
+    stamp(`server error: ${(e as Error).message}`);
+    removePidfile(process.pid);
+    process.exit(1);
+  });
+  const shutdown = (sig: string) => {
+    stamp(`${sig} received, shutting down`);
+    removePidfile(process.pid);
+    server.closeAllConnections();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("exit", () => removePidfile(process.pid));
 }

@@ -11,13 +11,14 @@
   "bin": {
     "personify": "dist/cli/index.js",
     "personify-hook": "dist/hook/shim.js",
-    "personify-daemon": "dist/daemon/server.js"
+    "personify-daemon": "dist/daemon/cli.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "dev:daemon": "tsx src/daemon/server.ts",
+    "daemon": "tsx src/daemon/cli.ts",
     "backtest": "tsx src/engine/backtestCli.ts",
     "backtest:detect": "tsx src/engine/backtestDetectCli.ts",
     "backtest:verdict": "tsx src/engine/backtestVerdictCli.ts",
