@@ -117,7 +117,8 @@ export function renderPushback(p: Pushback): string[] {
   return lines;
 }
 
-/** Interactive loop. Returns the edited list. `e N` edits, `d N` deletes, Enter accepts. */
+/** Interactive loop. Returns the edited list. `e N` edits (confirms), `c N` confirms, `d N` deletes.
+ * Enter only KEEPS the remaining rules; it never marks them confirmed. */
 export async function reviewRules(io: Prompter, initial: Rule[]): Promise<Rule[]> {
   let rules = [...initial];
   if (rules.length === 0) {
@@ -127,16 +128,19 @@ export async function reviewRules(io: Prompter, initial: Rule[]): Promise<Rule[]
   for (;;) {
     for (const l of renderRules(rules)) io.print(l);
     io.print();
-    const ans = await io.ask("Edit or delete?  `e N` edit · `d N` delete · Enter to accept all:");
+    const ans = await io.ask("Review:  `e N` edit · `c N` confirm · `d N` delete · Enter to keep the rest unconfirmed:");
     if (ans === "") break;
-    const m = /^(e|d|edit|delete)\s+(\d+)$/i.exec(ans);
+    const m = /^(e|c|d|edit|confirm|delete)\s+(\d+)$/i.exec(ans);
     const ordered = orderRules(rules);
     const target = m ? ordered[Number(m[2]) - 1] : undefined;
     if (!m || !target) {
-      io.print("  Try `e 2` to edit rule 2, `d 3` to delete rule 3, or press Enter.");
+      io.print("  Try `e 2` to edit rule 2, `c 2` to confirm it, `d 3` to delete rule 3, or press Enter.");
       continue;
     }
-    if (m[1]!.toLowerCase().startsWith("d")) {
+    if (m[1]!.toLowerCase().startsWith("c")) {
+      rules = rules.map((r) => (r.id === target.id ? { ...r, confirmedByUser: true } : r));
+      io.print("  Confirmed.");
+    } else if (m[1]!.toLowerCase().startsWith("d")) {
       rules = rules.filter((r) => r.id !== target.id);
       io.print("  Deleted.");
     } else {
@@ -149,5 +153,5 @@ export async function reviewRules(io: Prompter, initial: Rule[]): Promise<Rule[]
       return rules;
     }
   }
-  return rules.map((r) => ({ ...r, confirmedByUser: true }));
+  return rules;
 }
