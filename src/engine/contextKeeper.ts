@@ -25,6 +25,7 @@ const ACTION_TEXT: Record<Extract<RedLine, { kind: "action" }>["action"], string
   rewrite_history: "Never rewrite git history.",
   db_migration: "Never run database migrations without asking.",
   add_dependency: "Never add dependencies without asking.",
+  credential_access: "Never access credentials, keychain, or secret files without asking.",
 };
 
 const describeRedLine = (r: RedLine): string =>
