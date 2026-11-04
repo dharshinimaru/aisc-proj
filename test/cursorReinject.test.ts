@@ -387,7 +387,7 @@ describe("store: migration v1 -> v2", () => {
     seed.close();
 
     const raw = new Database(path);
-    raw.exec("DROP TABLE session_flags");
+    raw.exec("DROP TABLE session_flags; DROP TABLE inbox;");
     raw.pragma("user_version = 1");
     expect(raw.pragma("user_version", { simple: true })).toBe(1);
     const tablesBefore = raw
@@ -403,11 +403,11 @@ describe("store: migration v1 -> v2", () => {
     upgraded.close();
 
     const check = new Database(path, { readonly: true });
-    expect(check.pragma("user_version", { simple: true })).toBe(2);
+    expect(check.pragma("user_version", { simple: true })).toBe(3);
     const tables = check
       .prepare("SELECT name FROM sqlite_master WHERE type='table'")
       .all() as { name: string }[];
-    expect(tables.map((t) => t.name)).toContain("session_flags");
+    expect(tables.map((t) => t.name)).toEqual(expect.arrayContaining(["session_flags", "inbox"]));
     check.close();
   });
 });

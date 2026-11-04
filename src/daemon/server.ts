@@ -12,6 +12,7 @@ import { normalizeClaudeCode } from "./normalize/claudeCode.js";
 import { formatClaudeCode } from "./format/claudeCode.js";
 import { normalize as normalizeCursor } from "./normalize/cursor.js";
 import { format as formatCursor } from "./format/cursor.js";
+import { escalate, type Notifier } from "./escalate.js";
 import { buildReinjectContext } from "./contextKeeper.js";
 import {
   DEFAULT_TIMEOUTS,
@@ -39,6 +40,8 @@ export interface StartServerOptions {
   timeouts?: EngineTimeouts;
   /** Diagnostics sink. Never receives payloads or prompt text. */
   log?: (msg: string) => void;
+  /** Escalation notifier (tests). Defaults to osascript + optional Slack webhook. */
+  notifier?: Notifier;
 }
 
 /** What handleEvent needs besides the request and store. */
@@ -46,6 +49,7 @@ export interface HandleDeps {
   engine?: EngineHandle | Promise<EngineHandle>;
   timeouts?: EngineTimeouts;
   log?: (msg: string) => void;
+  notifier?: Notifier;
 }
 
 class BodyTooLargeError extends Error {}
@@ -71,8 +75,9 @@ async function decide(
   event: AgentEvent,
   req: EventRequest,
   deps: HandleDeps,
+  store: Store | undefined,
 ): Promise<HookAction> {
-  return runEngine(
+  const action = await runEngine(
     deps.engine ?? stubHandle,
     event,
     req.payload,
@@ -80,6 +85,11 @@ async function decide(
     deps.timeouts ?? DEFAULT_TIMEOUTS,
     (reason) => deps.log?.(`engine ${reason} event=${req.nativeEvent} kind=${event.kind}`),
   );
+  if (action.action === "escalate") {
+    // Inbox row is written synchronously; notifications run in the background.
+    void escalate(action, event, store, { notifier: deps.notifier, log: deps.log });
+  }
+  return action;
 }
 
 /**
@@ -109,7 +119,7 @@ async function handleCursor(req: EventRequest, store: Store | undefined, deps: H
   } catch {
     consumed = false;
   }
-  if (!consumed) return formatCursor(req.nativeEvent, await decide(event, req, deps));
+  if (!consumed) return formatCursor(req.nativeEvent, await decide(event, req, deps, store));
 
   let out: EventResponse = NOOP;
   try {
@@ -151,7 +161,7 @@ export async function handleEvent(
     }
     const p = req.payload as Record<string, unknown> | null;
     const stopHookActive = p?.stop_hook_active === true;
-    return formatClaudeCode(req.nativeEvent, await decide(event, req, deps), { stopHookActive });
+    return formatClaudeCode(req.nativeEvent, await decide(event, req, deps, store), { stopHookActive });
   } catch {
     return NOOP;
   }
@@ -170,7 +180,7 @@ export function startServer(opts: StartServerOptions = {}): Server {
 
   const log = opts.log ?? (() => undefined);
   const engine: EngineHandle | Promise<EngineHandle> = opts.engine ?? loadEngine();
-  const deps: HandleDeps = { engine, timeouts: opts.timeouts, log };
+  const deps: HandleDeps = { engine, timeouts: opts.timeouts, log, notifier: opts.notifier };
 
   const server = createServer(async (req, res) => {
     try {

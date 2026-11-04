@@ -11,6 +11,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
   AgentEvent,
+  AgentName,
   AutonomySetting,
   CalibrationPoint,
   Decision,
@@ -21,10 +22,32 @@ import type {
   UserSettings,
 } from "../shared/schema.js";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+
+/**
+ * An escalation waiting for the user (Track B writes, Track C's `inbox` reads).
+ * `id` is the decisionId, so repeated escalations of one decision collapse to one record.
+ * `question` is a short, control-char-stripped, length-capped agent question, never a prompt.
+ */
+export interface InboxRecord {
+  id: string;
+  decisionId: string;
+  sessionId: string;
+  agent: AgentName;
+  repo?: string;
+  question: string;
+  status: "open" | "answered" | "dismissed";
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+/** ~/.personify, or $PERSONIFY_HOME when set (tests, scratch runs). */
+export function personifyHome(): string {
+  return process.env.PERSONIFY_HOME || join(homedir(), ".personify");
+}
 
 export function defaultDbPath(): string {
-  return join(homedir(), ".personify", "personify.db");
+  return join(personifyHome(), "personify.db");
 }
 
 export interface DecisionFilter {
@@ -59,6 +82,11 @@ export interface Store {
 
   saveSettings(s: UserSettings): void;
   getSettings(userId?: string): UserSettings | undefined;
+
+  /** Insert an inbox record. Returns false (and changes nothing) if one with this id exists. */
+  insertInbox(r: InboxRecord): boolean;
+  listInbox(opts?: { status?: InboxRecord["status"] }): InboxRecord[];
+  resolveInbox(id: string, status: "answered" | "dismissed"): boolean;
 
   /** Mark/unmark a session as just-compacted. Stores only session id + flag + timestamp. */
   setCompacted(sessionId: string, value: boolean): void;
@@ -153,6 +181,17 @@ const MIGRATIONS: string[] = [
     compacted INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
   );
+  `,
+  // v3: escalation inbox
+  `
+  CREATE TABLE inbox (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    data TEXT NOT NULL
+  );
+  CREATE INDEX idx_inbox_status ON inbox(status, created_at);
   `,
 ];
 
@@ -266,6 +305,17 @@ export function openStore(dbPath?: string): Store {
     getSettings: db.prepare(`SELECT data FROM user_settings WHERE user_id = ?`),
     firstSettings: db.prepare(`SELECT data FROM user_settings ORDER BY rowid ASC LIMIT 1`),
 
+    insertInbox: db.prepare(
+      `INSERT OR IGNORE INTO inbox (id, session_id, status, created_at, data)
+       VALUES (@id, @session_id, @status, @created_at, @data)`,
+    ),
+    inboxAll: db.prepare(`SELECT data FROM inbox ORDER BY created_at ASC, rowid ASC`),
+    inboxByStatus: db.prepare(
+      `SELECT data FROM inbox WHERE status = ? ORDER BY created_at ASC, rowid ASC`,
+    ),
+    getInbox: db.prepare(`SELECT data FROM inbox WHERE id = ? AND status = 'open'`),
+    updateInbox: db.prepare(`UPDATE inbox SET status = @status, data = @data WHERE id = @id`),
+
     setCompacted: db.prepare(
       `INSERT INTO session_flags (session_id, compacted, updated_at)
        VALUES (@session_id, @compacted, @updated_at)
@@ -292,6 +342,28 @@ export function openStore(dbPath?: string): Store {
       });
     },
     consumeCompacted: (sessionId) => consumeTx.immediate(sessionId),
+
+    insertInbox(r) {
+      return (
+        q.insertInbox.run({
+          id: r.id,
+          session_id: r.sessionId,
+          status: r.status,
+          created_at: r.createdAt,
+          data: json(r),
+        }).changes > 0
+      );
+    },
+    listInbox: (opts) =>
+      parseAll<InboxRecord>(
+        (opts?.status ? q.inboxByStatus.all(opts.status) : q.inboxAll.all()) as { data: string }[],
+      ),
+    resolveInbox(id, status) {
+      const cur = parse<InboxRecord>(q.getInbox.get(id) as { data: string } | undefined);
+      if (!cur) return false;
+      const next: InboxRecord = { ...cur, status, resolvedAt: new Date().toISOString() };
+      return q.updateInbox.run({ id, status, data: json(next) }).changes > 0;
+    },
 
     insertEvent(e) {
       q.insertEvent.run({
