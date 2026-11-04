@@ -13,6 +13,7 @@ import { openStore } from "../daemon/store.js";
 import { tildify } from "../ingest/privacy/paths.js";
 import type { CliEnv } from "./env.js";
 import type { Prompter } from "./io.js";
+import { matchRules } from "./rulesCmd.js";
 import { disconnect } from "./disconnect.js";
 import { realDaemon, type DaemonControl } from "./daemonControl.js";
 
@@ -81,7 +82,7 @@ export function forgetRule(env: CliEnv, idOrPrefix: string): { lines: string[]; 
     for (const r of rules) lines.push(`  ${r.id.slice(0, 8)}  ${r.text}`);
     return { lines, ok: false };
   }
-  const matches = rules.filter((r) => r.id === idOrPrefix || (idOrPrefix.length >= 4 && r.id.startsWith(idOrPrefix)));
+  const matches = matchRules(rules, idOrPrefix);
   if (matches.length !== 1) {
     return { lines: [matches.length === 0 ? `  No rule matches "${idOrPrefix}".` : `  "${idOrPrefix}" matches ${matches.length} rules; use more characters.`], ok: false };
   }

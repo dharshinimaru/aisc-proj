@@ -60,7 +60,7 @@ describe("personify init", () => {
     expect(s.redLines).toEqual([{ kind: "action", action: "credential_access" }, { kind: "action", action: "delete_files" }]);
     expect(s.shareAnonymousDecisions).toBe(false);
     const learned = store.listRules();
-    expect(learned.every((x) => x.confirmedByUser)).toBe(true);
+    expect(learned.some((x) => x.confirmedByUser)).toBe(false); // Enter keeps, never confirms
     expect(learned.map((x) => x.strength).sort()).toEqual(["repo_specific", "strong"]);
     expect(store.listAutonomy().map((a) => a.mode)).toEqual(Array(6).fill("shadow"));
     store.close();

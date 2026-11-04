@@ -30,10 +30,15 @@ describe("rule review", () => {
     expect(out).toContain("repo: app");
   });
 
-  it("Enter accepts all and marks them confirmed", async () => {
+  it("Enter keeps all rules without confirming any", async () => {
     const out = await reviewRules(scriptedPrompter([""]), rules);
     expect(out).toHaveLength(4);
-    expect(out.every((r) => r.confirmedByUser)).toBe(true);
+    expect(out.some((r) => r.confirmedByUser)).toBe(false);
+  });
+
+  it("confirms only the rule the user confirms; editing also confirms", async () => {
+    const out = await reviewRules(scriptedPrompter(["c 1", "e 4", "reworded", ""]), rules);
+    expect(out.filter((r) => r.confirmedByUser).map((r) => r.id).sort()).toEqual(["s2", "w"]);
   });
 
   it("deletes by displayed number", async () => {

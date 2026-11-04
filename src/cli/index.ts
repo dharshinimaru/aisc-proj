@@ -14,11 +14,13 @@ import { forgetAll, forgetRule } from "./forget.js";
 import { inboxLines } from "./inbox.js";
 import { runInit } from "./init.js";
 import { readlinePrompter } from "./io.js";
+import { confirmRule, listRulesLines } from "./rulesCmd.js";
 import { statusLines } from "./status.js";
 
 const COMMANDS: Record<string, string> = {
   init: "detect agents, consent, learn from history, review rules, red lines, connect hooks",
   status: "what I've learned, what's connected, mode per decision type",
+  rules: "list rules (id, strength, scope, active); `rules confirm <id>` to confirm one",
   inbox: "decisions made for you, escalations, drift caught",
   forget: "delete one rule (`forget <id>`), or `forget --all [--yes]` to wipe everything",
   disconnect: "remove personify hooks and stop the daemon (keeps your data)",
@@ -47,6 +49,19 @@ export async function main(argv: string[]): Promise<number> {
     case "status":
       print(await statusLines(env));
       return 0;
+    case "rules": {
+      if (rest[0] === "confirm") {
+        const r = confirmRule(env, rest[1] ?? "");
+        print(r.lines);
+        return r.ok ? 0 : 1;
+      }
+      if (rest.length > 0) {
+        console.log("usage: personify rules [confirm <id>]");
+        return 1;
+      }
+      print(["personify rules", "", ...listRulesLines(env)]);
+      return 0;
+    }
     case "inbox":
       print(inboxLines(env));
       return 0;
