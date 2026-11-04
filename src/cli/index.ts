@@ -1,23 +1,97 @@
 #!/usr/bin/env node
 /**
- * personify CLI. STUB — Track C owns this file.
+ * personify CLI (Track C).
  *
- * Commands to build: init, status, inbox, forget [--all], disconnect.
+ * Set PERSONIFY_HOME to run against a sandbox directory instead of your real home
+ * (agent configs, ~/.personify and the daemon all follow it).
  */
-
-const [command = "help"] = process.argv.slice(2);
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { pathToFileURL } from "node:url";
+import { disconnect } from "./disconnect.js";
+import { makeEnv } from "./env.js";
+import { forgetAll, forgetRule } from "./forget.js";
+import { inboxLines } from "./inbox.js";
+import { runInit } from "./init.js";
+import { readlinePrompter } from "./io.js";
+import { statusLines } from "./status.js";
 
 const COMMANDS: Record<string, string> = {
-  init: "detect agents, consent, scan history, confirm rules, red lines, backtest, connect hooks",
-  status: "what I've learned + accuracy per decision type",
+  init: "detect agents, consent, learn from history, review rules, red lines, connect hooks",
+  status: "what I've learned, what's connected, mode per decision type",
   inbox: "decisions made for you, escalations, drift caught",
-  forget: "delete one rule, or --all to wipe everything",
-  disconnect: "remove personify hooks and restore config backups",
+  forget: "delete one rule (`forget <id>`), or `forget --all [--yes]` to wipe everything",
+  disconnect: "remove personify hooks and stop the daemon (keeps your data)",
 };
 
-if (command in COMMANDS) {
-  console.log(`personify ${command}: not implemented yet (${COMMANDS[command]})`);
-} else {
+function usage(): void {
   console.log("usage: personify <command>\n");
   for (const [name, desc] of Object.entries(COMMANDS)) console.log(`  ${name.padEnd(11)} ${desc}`);
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const [command = "help", ...rest] = argv;
+  const env = makeEnv(process.env.PERSONIFY_HOME || homedir());
+  const print = (lines: string[]): void => void console.log(lines.join("\n"));
+
+  switch (command) {
+    case "init": {
+      const io = readlinePrompter();
+      try {
+        await runInit({ io, env }); // declining at any prompt is a normal exit, not an error
+        return 0;
+      } finally {
+        io.close();
+      }
+    }
+    case "status":
+      print(await statusLines(env));
+      return 0;
+    case "inbox":
+      print(inboxLines(env));
+      return 0;
+    case "disconnect": {
+      console.log("personify disconnect\n");
+      const r = await disconnect(env);
+      print(r.lines);
+      return r.failures > 0 ? 1 : 0;
+    }
+    case "forget": {
+      if (rest.includes("--all")) {
+        const io = readlinePrompter();
+        try {
+          const r = await forgetAll(env, io, { yes: rest.includes("--yes") });
+          print(r.lines);
+          return r.wiped || r.lines.some((l) => l.includes("Cancelled")) ? 0 : 1;
+        } finally {
+          io.close();
+        }
+      }
+      const r = forgetRule(env, rest.find((a) => !a.startsWith("-")) ?? "");
+      print(r.lines);
+      return r.ok ? 0 : 1;
+    }
+    default:
+      usage();
+      return command === "help" || command === "--help" || command === "-h" ? 0 : 1;
+  }
+}
+
+// realpath: `npm link` runs us through a symlink, and import.meta.url is the resolved path.
+function isEntryPoint(): boolean {
+  try {
+    return process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+const isEntry = isEntryPoint();
+if (isEntry) {
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (err: unknown) => {
+      console.error(`personify: ${err instanceof Error ? err.message : "unexpected error"}`);
+      process.exit(1);
+    },
+  );
 }
