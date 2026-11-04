@@ -74,6 +74,7 @@ describe("handle", () => {
     configureEngine({ store });
     await handle(ev("prompt_submit"), { prompt: "Build the onboarding flow" });
     store.upsertRule(rule("v", { text: "Run the real flow end to end" }));
+    await handle(ev("pre_tool", { tool: { name: "Edit", input: { file_path: "src/a.ts" } } }), { tool_name: "Edit", tool_input: {} });
     const first = await handle(ev("stop"), { stop_hook_active: false });
     expect(first.action).toBe("deny");
     expect(await handle(ev("stop"), { stop_hook_active: true })).toEqual({ action: "allow" });
@@ -84,6 +85,7 @@ describe("handle", () => {
     configureEngine({ store });
     await handle(ev("prompt_submit"), { prompt: "Build the onboarding flow" });
     store.upsertRule(rule("v"));
+    await handle(ev("pre_tool", { tool: { name: "Edit", input: { file_path: "src/a.ts" } } }), { tool_name: "Edit", tool_input: {} });
     expect(await handle(ev("stop"), { last_assistant_message: "Should I use the existing form?" })).toEqual({ action: "allow" });
   });
 

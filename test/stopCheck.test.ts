@@ -8,6 +8,7 @@ function setup(rules = [rule("v1", { text: "Run the real flow end to end" }), ru
   const store = openStore(":memory:");
   captureGoal(store, ev("prompt_submit"), "Build the onboarding flow");
   for (const r of rules) store.upsertRule(r);
+  store.insertEvent(ev("pre_tool", { tool: { name: "Edit", input: { file_path: "src/a.ts" } } })); // the turn did real work
   return store;
 }
 

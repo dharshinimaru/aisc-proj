@@ -10,7 +10,8 @@ import type { AgentEvent, HookAction, Rule } from "../shared/schema.js";
 import type { Store } from "../daemon/store.js";
 import { redactSummary } from "../ingest/decisions.js";
 import { selectInjectableRules } from "./doneCheck.js";
-import { scopeContext } from "./repoScope.js";
+import { sessionActivity } from "./activity.js";
+import { scopeContext, type RepoInfo } from "./repoScope.js";
 import { splitGoal, taskIdFor } from "./taskGoal.js";
 
 const MAX_CHECKS = 4;
@@ -19,9 +20,22 @@ const MAX_REASON = 700;
 export function doneNessRules(store: Store, repo?: string, root?: string): Rule[] {
   const all = store.listRules({ activeOnly: true });
   const scope = scopeContext(store, all, { ...(repo ? { repo } : {}), ...(root ? { root } : {}) });
-  return selectInjectableRules(all, repo, Number.MAX_SAFE_INTEGER, scope)
-    .filter((r) => r.decisionType === "done_ness")
-    .slice(0, MAX_CHECKS);
+  return selectInjectableRules(all, repo, Number.MAX_SAFE_INTEGER, scope).filter((r) => r.decisionType === "done_ness");
+}
+
+/** Rules about sims, screens, reloads or visual references only make sense for app/UI work. */
+const UI_RULE = /\b(sim|sims|simulator|ui|ux|screen|screens|onboarding|reload|reference|figma|frontend|layout|visual|app)\b/i;
+const UI_GOAL = /\b(ui|ux|app|apps|screen|screens|view|views|page|pages|onboarding|sim|simulator|layout|design|button|animation|style|styles|css|swiftui|ios|frontend|figma|tab|modal|navigation|world)\b/i;
+const UI_PATH = /\.(tsx|jsx|vue|svelte|css|scss|html|storyboard|xib|xcassets)$|\/(views?|components?|screens?|ui|pages?)\//i;
+
+export function involvesUi(goal: string, editedPaths: string[]): boolean {
+  return UI_GOAL.test(goal) || editedPaths.some((p) => UI_PATH.test(p));
+}
+
+/** General verification rules always apply; UI/sim rules only when the goal or edited files are UI work. */
+export function relevantRules(rules: Rule[], goal: string, editedPaths: string[]): Rule[] {
+  const ui = involvesUi(goal, editedPaths);
+  return rules.filter((r) => ui || !UI_RULE.test(r.text)).slice(0, MAX_CHECKS);
 }
 
 export function buildChecklist(goal: string, rules: Rule[]): string {
@@ -36,11 +50,14 @@ export function buildChecklist(goal: string, rules: Rule[]): string {
   return text.length > MAX_REASON ? text.slice(0, MAX_REASON - 1).trimEnd() + "…" : text;
 }
 
-export function doneCheck(store: Store, event: AgentEvent, stopHookActive: boolean): HookAction {
+export function doneCheck(store: Store, event: AgentEvent, stopHookActive: boolean, info: RepoInfo = {}): HookAction {
   if (stopHookActive) return { action: "allow" };
   const task = store.getTask(taskIdFor(event.sessionId));
   if (!task) return { action: "allow" };
-  const rules = doneNessRules(store, event.repo);
+  // Pure Q&A / read-only turns: nothing was built, so there is nothing to verify.
+  const act = sessionActivity(store, event.sessionId);
+  if (!act.edited && !act.ranCommand) return { action: "allow" };
+  const rules = relevantRules(doneNessRules(store, info.repo ?? event.repo, info.root), task.goal, act.editedPaths);
   if (rules.length === 0) return { action: "allow" };
   return { action: "deny", reason: buildChecklist(task.goal, rules) };
 }

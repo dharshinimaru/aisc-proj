@@ -38,6 +38,7 @@ describe("metrics", () => {
     // Session A: claim blocked by done-check, follow-up stop, user objects.
     await prompt("A", "Build the onboarding flow");
     store.upsertRule(rule("v", { text: "Run the real flow end to end" }));
+    await handle(at("A", "pre_tool", { tool: { name: "Edit", input: { file_path: "a.ts" } } }), { tool_name: "Edit", tool_input: {} });
     expect((await stop("A", { stop_hook_active: false })).action).toBe("deny");
     await stop("A", { stop_hook_active: true }); // follow-up: not a new claim
     await prompt("A", "no, that is wrong");

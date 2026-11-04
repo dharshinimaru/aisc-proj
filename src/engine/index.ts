@@ -101,6 +101,14 @@ export async function handle(rawEvent: AgentEvent, raw: unknown): Promise<HookAc
     const info = repoFromCwd(rawEvent.cwd, rawEvent.repo);
     const event: AgentEvent = info.repo ? { ...rawEvent, repo: info.repo } : rawEvent;
     const d = getDeps();
+    // Idempotent (same event id): keeps the activity log complete even if the caller didn't store it.
+    if (d && (event.kind === "pre_tool" || event.kind === "file_edit" || event.kind === "prompt_submit")) {
+      try {
+        d.store.insertEvent(event);
+      } catch {
+        /* storage must not affect the answer */
+      }
+    }
     const input = isObj(raw) ? raw : {};
 
     // 1. Credential red line: needs the raw tool input (the normalized event is sanitized).
@@ -132,7 +140,7 @@ export async function handle(rawEvent: AgentEvent, raw: unknown): Promise<HookAc
         const msg = typeof input.last_assistant_message === "string" ? input.last_assistant_message : undefined;
         // A stop that is the agent asking the user something is not a done claim.
         const isAsk = msg !== undefined && /\?\s*$/.test(msg.trim());
-        const action = isAsk ? ALLOW : doneCheck(d.store, event, stopHookActive);
+        const action = isAsk ? ALLOW : doneCheck(d.store, event, stopHookActive, info);
         shadow(
           d,
           event,
