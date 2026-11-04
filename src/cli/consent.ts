@@ -12,6 +12,9 @@ export function consentText(env: CliEnv): string[] {
   return [
     "Step 2/7  What personify reads, and what it never reads",
     "",
+    "  ALREADY DONE (step 1): listed your transcript files and read only the working-directory",
+    "  field at the start of each, to group them by repo. Nothing was parsed or stored.",
+    "",
     "  READS (only for the repos you check below)",
     `    - Claude Code transcripts in ${p(env.claudeProjectsDir)}, to find the moments`,
     "      you answered, corrected, or approved your agent.",

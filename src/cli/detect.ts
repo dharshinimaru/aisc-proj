@@ -123,6 +123,8 @@ export function renderDetection(d: Detection, env: CliEnv): string[] {
   const mark = (b: boolean): string => (b ? "found" : "not found");
   const lines = [
     "Step 1/7  Detect",
+    "  (Lists transcript files and reads only the working-directory field at the start of each to",
+    "   group them by repo. Nothing is parsed or stored. Each file touched is in the audit log.)",
     `  Claude Code  ${mark(d.agents.claudeCode)}   ${d.claudeTranscripts} transcript${d.claudeTranscripts === 1 ? "" : "s"} (history can be learned from)`,
     `  Cursor       ${mark(d.agents.cursor)}   (hooks only; history is not read)`,
     `  Codex        ${mark(d.agents.codex)}   (hooks only; history is not read)`,
