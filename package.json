@@ -18,7 +18,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "dev:daemon": "tsx src/daemon/server.ts",
-    "backtest": "tsx src/engine/backtestCli.ts"
+    "backtest": "tsx src/engine/backtestCli.ts",
+    "audit:rejects": "tsx src/engine/auditRejects.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

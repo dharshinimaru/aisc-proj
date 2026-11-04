@@ -15,7 +15,7 @@ import type { Decision, DecisionType, Rule } from "../shared/schema.js";
 import type { Evidence } from "../shared/contracts.js";
 import type { LlmClient } from "./llm.js";
 import { extractRules } from "./rules.js";
-import { SonnetPredictor } from "./predictor.js";
+import { SonnetPredictor, type DetailedPrediction } from "./predictor.js";
 import { judgeSameIntent, type Judge } from "./judge.js";
 import { scoreDecision, type Scored } from "./scoring.js";
 import { actualOutcome } from "./verdict.js";
@@ -78,6 +78,8 @@ export interface RollingDeps {
   seed?: number;
   /** Called after each session (evaluated or skipped); counts only. */
   onProgress?: (p: { session: number; sessions: number; predictions: number }) => void;
+  /** Called for every successful prediction, in memory only (used by audits; never persisted here). */
+  onScored?: (e: { decision: Decision; predicted: DetailedPrediction }) => void;
 }
 
 const TYPES: DecisionType[] = [
@@ -239,6 +241,7 @@ export async function runRollingBacktest(sessionsIn: SessionInput[], deps: Rolli
             predictCalls++;
             const p = await predictor.predictDetailed(input, buildEvidence(d, rules, poolView));
             out[i] = { s: sIdx, d, scored: await scoreDecision(d, p, judge), rawConfidence: p.rawConfidence, prior };
+            deps.onScored?.({ decision: d, predicted: p });
           } catch {
             out[i] = { s: sIdx, d, rawConfidence: 0, prior };
           }
