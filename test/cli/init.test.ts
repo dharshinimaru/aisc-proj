@@ -68,6 +68,9 @@ describe("personify init", () => {
     const out = io.out.join("\n");
     for (const n of [1, 2, 3, 4, 5, 6, 7]) expect(out).toContain(`Step ${n}/7`);
     expect(out).toContain("Mode: SHADOW");
+    expect(out).toContain("ACTIVE: injects your goal, rules and red lines at session start; asks agents to verify once before finishing; holds red-line actions for your approval.");
+    expect(out).toContain("SHADOW: predicts your decisions and records them, but never answers for you.");
+    expect(out).not.toMatch(/does not act|block anything/i);
     expect(out).toMatch(/STRONG/);
     expect(out).toMatch(/REPO-SPECIFIC/);
     expect(out).toContain("Things you've pushed back on before");
@@ -151,6 +154,8 @@ describe("personify init", () => {
   });
 
   it("done screen reflects whether anything was connected", () => {
-    expect(doneScreen({ connected: [], declined: ["claude_code"], failed: [] }).join("\n")).toContain("not connected");
+    const text = doneScreen({ connected: [], declined: ["claude_code"], failed: [] }).join("\n");
+    expect(text).toContain("not connected");
+    expect(text).not.toContain("ACTIVE:");
   });
 });
