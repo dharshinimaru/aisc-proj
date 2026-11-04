@@ -13,6 +13,7 @@
 import type { DecisionContext, Rule } from "../shared/schema.js";
 import { redactSummary } from "../ingest/decisions.js";
 import { MODELS, parseJsonLoose, type LlmClient } from "./llm.js";
+import { isBadRuleText } from "./rules.js";
 
 export interface DoneCheckInput {
   goal: string;
@@ -143,4 +144,13 @@ export function selectActiveRules(rules: Rule[], repo?: string, k = 8): Rule[] {
     })
     .sort((a, b) => b.timesSeen - a.timesSeen || a.id.localeCompare(b.id))
     .slice(0, k);
+}
+
+/** Only rules seen 2+ times (or confirmed by the user), and never endorsing/"recommended" ones, reach the agent. */
+export const isInjectable = (r: Rule): boolean =>
+  (r.timesSeen >= 2 || r.confirmedByUser) && !isBadRuleText(r.text, r.decisionType);
+
+/** Active, injectable rules for agent-visible text (context injection, done-check checklist). */
+export function selectInjectableRules(rules: Rule[], repo?: string, k = 8): Rule[] {
+  return selectActiveRules(rules, repo, Number.MAX_SAFE_INTEGER).filter(isInjectable).slice(0, k);
 }

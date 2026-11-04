@@ -129,7 +129,7 @@ const sess = (tag: string, decisions: Decision[]): SplitSession => ({
   context: Object.fromEntries(decisions.map((d) => [d.id, extra(d.id)])),
 });
 
-const RULE_REPLY = `[{"text":"RULE-MK-scope-rule","scope":"global","strength":"strong","sourceIndexes":[0]}]`;
+const RULE_REPLY = `[{"text":"RULE-MK-scope-rule","scope":"global","strength":"strong","sourceIndexes":[0,1]}]`;
 
 /**
  * Scenario A (chronological; ids are chronological):

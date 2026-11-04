@@ -10,7 +10,7 @@ import type { ContextKeeper } from "../shared/contracts.js";
 import type { RedLine, Rule } from "../shared/schema.js";
 import type { Store } from "../daemon/store.js";
 import { redactSummary } from "../ingest/decisions.js";
-import { selectActiveRules } from "./doneCheck.js";
+import { selectInjectableRules } from "./doneCheck.js";
 import { splitGoal, taskIdFor } from "./taskGoal.js";
 
 export const MAX_LINES = 15;
@@ -33,7 +33,7 @@ const describeRedLine = (r: RedLine): string =>
 
 export function renderContext(store: Store, sessionId: string, repo?: string): string {
   const task = store.getTask(taskIdFor(sessionId));
-  const rules: Rule[] = selectActiveRules(store.listRules({ activeOnly: true }), repo, MAX_RULES);
+  const rules: Rule[] = selectInjectableRules(store.listRules({ activeOnly: true }), repo, MAX_RULES);
   if (!task && rules.length === 0) return ""; // nothing learned yet: inject nothing
 
   const lines: string[] = ["personify — your intent for this work:"];
