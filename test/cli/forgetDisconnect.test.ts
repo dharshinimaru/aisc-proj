@@ -99,9 +99,27 @@ describe("forget --all", () => {
     expect(log).toEqual(["stop"]);
     const backups = listBackups(t.env);
     expect(backups.length).toBeGreaterThan(0);
-    expect(r.lines.join("\n")).toContain("left in place");
+    expect(r.lines.join("\n")).toContain("Backups left in place");
     // nothing but backups and user files remain under the agent dirs
     expect(readdirSync(t.home).filter((f) => f === ".personify")).toEqual([]);
+  });
+
+  it("asks to delete the backups too, and deletes them only on yes", async () => {
+    t = tempHome();
+    setup();
+    const io = scriptedPrompter(["y", "y"]);
+    const r = await forgetAll(t.env, io, { daemon: daemon([]) });
+    expect(io.out.join("\n")).toContain("Delete these backups too? [y/N]");
+    expect(r.lines.join("\n")).toMatch(/Deleted \d+ backup/);
+    expect(listBackups(t.env)).toEqual([]);
+    expect(JSON.parse(readFileSync(t.env.claudeSettingsPath, "utf8")).model).toBe("opus"); // user config untouched
+  });
+
+  it("--yes wipes data but never deletes the backups", async () => {
+    t = tempHome();
+    setup();
+    await forgetAll(t.env, scriptedPrompter([]), { yes: true, daemon: daemon([]) });
+    expect(listBackups(t.env).length).toBeGreaterThan(0);
   });
 
   it("--yes skips the prompt", async () => {

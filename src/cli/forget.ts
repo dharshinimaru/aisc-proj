@@ -3,7 +3,8 @@
  *
  * --all asks first (default No) unless --yes. It stops the daemon, removes hooks from every agent
  * config, then deletes the personify directory. Backups the installers made next to your agent
- * configs are copies of YOUR files, so they're left in place and listed for you to remove.
+ * configs are copies of YOUR files, so they're listed and only deleted if you say yes
+ * (default No; --yes never deletes them).
  */
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -54,8 +55,17 @@ export async function forgetAll(env: CliEnv, io: Prompter, opts: { yes?: boolean
   lines.push(`  Deleted ${tildify(env.personifyDir, env.home)}.`);
   const backups = listBackups(env);
   if (backups.length > 0) {
-    lines.push("", "  Config backups made by the installers were left in place (they're copies of your own files):");
-    for (const b of backups) lines.push(`    ${tildify(b, env.home)}`);
+    io.print(lines.join("\n"));
+    lines.length = 0;
+    io.print();
+    io.print("  Config backups made by the installers (copies of your own files):");
+    for (const b of backups) io.print(`    ${tildify(b, env.home)}`);
+    if (!opts.yes && (await io.confirm("Delete these backups too?"))) {
+      for (const b of backups) rmSync(b, { force: true });
+      lines.push(`  Deleted ${backups.length} backup${backups.length === 1 ? "" : "s"}.`);
+    } else {
+      lines.push("  Backups left in place.");
+    }
   }
   return { lines, wiped: true };
 }
