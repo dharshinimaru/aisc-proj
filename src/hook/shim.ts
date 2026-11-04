@@ -9,6 +9,8 @@
  * Never let this shim break or slow down the user's agent.
  */
 
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   DECISION_EVENTS,
   DECISION_TIMEOUT_MS,
@@ -88,5 +90,13 @@ async function main(): Promise<void> {
   process.exit(out.exitCode);
 }
 
-const isEntry = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+// realpath: `npm link` runs us through a symlink (e.g. /usr/local/bin/personify-*).
+function isEntryPoint(): boolean {
+  try {
+    return process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+const isEntry = isEntryPoint();
 if (isEntry) void main();

@@ -2,6 +2,8 @@
 /**
  * personify-daemon start | stop | status | restart | launchd-plist
  */
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { daemonStatus, generateLaunchdPlist, launchdPlistPath, startDaemon, stopDaemon } from "./lifecycle.js";
 
 const USAGE = "usage: personify-daemon <start|stop|restart|status|launchd-plist>";
@@ -51,7 +53,15 @@ export async function run(argv: string[], out: (s: string) => void = console.log
   }
 }
 
-const isEntry = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+// realpath: `npm link` runs us through a symlink (e.g. /usr/local/bin/personify-*).
+function isEntryPoint(): boolean {
+  try {
+    return process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+const isEntry = isEntryPoint();
 if (isEntry) {
   run(process.argv.slice(2)).then(
     (code) => process.exit(code),

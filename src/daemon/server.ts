@@ -4,6 +4,8 @@
  * Privacy: never log payloads or prompt text.
  */
 
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { DEFAULT_PORT, type EventRequest, type EventResponse, type HealthResponse } from "../shared/api.js";
 import type { AgentEvent, HookAction } from "../shared/schema.js";
@@ -227,7 +229,15 @@ export function startServer(opts: StartServerOptions = {}): Server {
   return server;
 }
 
-const isEntry = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+// realpath: `npm link` runs us through a symlink (e.g. /usr/local/bin/personify-*).
+function isEntryPoint(): boolean {
+  try {
+    return process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+const isEntry = isEntryPoint();
 if (isEntry) {
   const stamp = (m: string) => console.error(`${new Date().toISOString()} ${m}`);
   const port = Number(process.env.PERSONIFY_PORT ?? DEFAULT_PORT);
