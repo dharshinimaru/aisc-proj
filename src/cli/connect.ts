@@ -11,6 +11,7 @@ import { installClaudeCodeHooks, uninstallClaudeCodeHooks } from "../daemon/inst
 import { tildify } from "../ingest/privacy/paths.js";
 import type { AgentName } from "../shared/schema.js";
 import type { DaemonControl } from "./daemonControl.js";
+import { hooksInstalled } from "./hooksState.js";
 import type { CliEnv } from "./env.js";
 import type { Prompter } from "./io.js";
 
@@ -62,8 +63,9 @@ export function uninstallFor(env: CliEnv, agent: AgentName): InstallOutcome {
       const r = uninstallCursor(env.cursorHooksPath);
       return { agent, ok: true, changed: r.changed, ...(r.backupPath ? { backupPath: r.backupPath } : {}) };
     }
+    const had = hooksInstalled(env).codex; // the Codex uninstaller doesn't report whether it changed anything
     uninstallCodex(env.codexDir);
-    return { agent, ok: true, changed: true };
+    return { agent, ok: true, changed: had };
   } catch (e) {
     return { agent, ok: false, error: (e as Error).message };
   }

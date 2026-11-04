@@ -56,6 +56,8 @@ describe("disconnect", () => {
     expect(r.failures).toBe(0);
     expect(existsSync(t.env.claudeSettingsPath)).toBe(false);
     expect(existsSync(t.env.cursorHooksPath)).toBe(false);
+    expect(existsSync(t.env.codexDir)).toBe(false);
+    expect(r.lines.join("\n")).not.toContain("hooks removed");
   });
 
   it("reports a malformed config as a failure and leaves it untouched", async () => {
