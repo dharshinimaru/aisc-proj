@@ -28,7 +28,9 @@
     "seed:verification": "tsx src/engine/verificationRulesCli.ts",
     "dev:api": "tsx src/api/server.ts",
     "db:migrate": "tsx src/api/dbMigrateCli.ts",
-    "keys": "tsx src/api/keysCli.ts"
+    "keys": "tsx src/api/keysCli.ts",
+    "bench:collect": "tsx src/bench/github/collectCli.ts",
+    "bench:github": "tsx src/bench/github/cli.ts"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",

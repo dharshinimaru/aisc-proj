@@ -11,3 +11,6 @@ coverage/
 .claude/settings.local.json
 
 .personify/
+
+# benchmark cache (collected PR data, LLM cache, reports)
+data/bench/
