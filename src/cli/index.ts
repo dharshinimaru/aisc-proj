@@ -2,8 +2,8 @@
 /**
  * personify CLI (Track C).
  *
- * Set PERSONIFY_HOME to run against a sandbox directory instead of your real home
- * (agent configs, ~/.personify and the daemon all follow it).
+ * PERSONIFY_HOME is the .personify directory itself (DB, config, audit log, pidfile; same as the daemon).
+ * It does not relocate agent configs such as ~/.claude.
  */
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -35,7 +35,7 @@ function usage(): void {
 
 export async function main(argv: string[]): Promise<number> {
   const [command = "help", ...rest] = argv;
-  const env = makeEnv(process.env.PERSONIFY_HOME || homedir());
+  const env = makeEnv(homedir());
   const print = (lines: string[]): void => void console.log(lines.join("\n"));
 
   switch (command) {

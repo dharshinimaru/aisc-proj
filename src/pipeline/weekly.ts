@@ -10,11 +10,14 @@
  *     rows (user_id '*') only when the rollout reaches 100.
  *
  * Never migrates, never touches decisions/outcomes (append-only), never logs state or context.
- * Reads DATABASE_URL (Neon) or PERSONIFY_PGLITE_DIR via Track B's src/core/store/db.ts.
+ * Store: Track B's createDbFromEnv: DATABASE_URL = Neon (never auto-migrated), else PGlite at PERSONIFY_PGLITE_DIR
+ * (migrated automatically, like the API) or in-memory when unset.
  */
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { createDbFromEnv, type Db } from "../core/store/db.js";
+import { migrate } from "../core/store/migrate.js";
 import type { CalibrationParams } from "../shared/decision.js";
 import { activatePriors, fitPriors, loadCurrentPriors, loadLabeled } from "./calibrationFit.js";
 import { DEFAULT_GATE, runGate, withHeldOutQuality, type GateConfig, type GateResult } from "./evalGate.js";
@@ -130,14 +133,13 @@ function flag(argv: string[], name: string): string | undefined {
 }
 
 export async function main(argv: string[]): Promise<number> {
-  // Track B owns the DB seam; load it lazily so this module (and its tests) don't depend on its drivers.
-  const dbModule = "../core/store/db.js";
-  let db: PipelineDb & { close?: () => Promise<void> };
+  let db: Db;
   try {
-    const mod = (await import(dbModule)) as { createDbFromEnv: () => Promise<PipelineDb & { close?: () => Promise<void> }> };
-    db = await mod.createDbFromEnv();
-  } catch {
-    console.error("pipeline:weekly: database seam (src/core/store/db.ts) is unavailable; merge Track B first.");
+    db = await createDbFromEnv();
+    // Same policy as the API factory: PGlite is migrated automatically; Neon only via `npm run db:migrate`.
+    if (!process.env.DATABASE_URL) await migrate(db);
+  } catch (err) {
+    console.error(`pipeline:weekly: cannot open the store: ${err instanceof Error ? err.message : "unexpected error"}`);
     return 1;
   }
   try {
@@ -149,7 +151,7 @@ export async function main(argv: string[]): Promise<number> {
     console.error(`pipeline:weekly failed: ${err instanceof Error ? err.message : "unexpected error"}`);
     return 1;
   } finally {
-    await db.close?.().catch(() => undefined);
+    await db.close().catch(() => undefined);
   }
 }
 

@@ -38,20 +38,30 @@ describe("Personify SDK", () => {
     expect(JSON.parse(calls[0]!.init.body as string)).toEqual(REQ);
   });
 
-  it("reportOutcome, grants (both shapes) and export hit the right paths", async () => {
+  it("reportOutcome, grants, meGrants and export hit Track B's real paths", async () => {
     const urls: string[] = [];
     const grant = { user: "usr_1", agent: "agt_1", domains: ["coding"], expires_at: null, created_at: "t", revoked_at: null };
     const p = client(async (url) => {
       urls.push(url);
       if (url.endsWith("/v1/report_outcome")) return json({ ok: true, outcome_id: "out_1", applied: true });
-      if (url.endsWith("/v1/grants")) return json(urls.length > 2 ? { grants: [grant] } : [grant]);
+      if (url.endsWith("/v1/profile/usr_1/grants")) return json([grant]);
+      if (url.endsWith("/v1/me/grants")) return json({ grants: [{ ...grant, agent_name: "dev" }] });
       return json({ user: "usr/1" });
     });
     expect((await p.reportOutcome({ decision_id: "dec_1", outcome: "accepted", signal: "implicit" })).applied).toBe(true);
-    expect(await p.grants()).toEqual([grant]);
-    expect(await p.grants()).toEqual([grant]);
+    expect(await p.grants("usr_1")).toEqual([grant]);
+    expect(await p.meGrants()).toEqual([{ ...grant, agent_name: "dev" }]);
     await p.export("usr/1");
-    expect(urls.at(-1)).toBe("https://api.test/v1/profile/usr%2F1/export");
+    expect(urls).toEqual([
+      "https://api.test/v1/report_outcome",
+      "https://api.test/v1/profile/usr_1/grants",
+      "https://api.test/v1/me/grants",
+      "https://api.test/v1/profile/usr%2F1/export",
+    ]);
+  });
+
+  it("meGrants rejects a malformed body", async () => {
+    await expect(client(async () => json({ nope: 1 })).meGrants()).rejects.toThrow(/unexpected/);
   });
 
   it("retries exactly once on 503 then succeeds", async () => {

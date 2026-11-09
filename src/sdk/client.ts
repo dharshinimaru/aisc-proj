@@ -11,6 +11,7 @@ import type {
   DecideRequest,
   DecideResponse,
   Grant,
+  MeGrantsResponse,
   ProfileExport,
   ReportOutcomeRequest,
   ReportOutcomeResponse,
@@ -67,12 +68,16 @@ export class Personify {
     return this.request<ReportOutcomeResponse>("POST", "/v1/report_outcome", req, opts);
   }
 
-  /** GET /v1/grants: grants held by this agent key. Accepts a bare array or `{ grants: [...] }`. */
-  async grants(opts?: CallOptions): Promise<Grant[]> {
-    const body = await this.request<Grant[] | { grants: Grant[] }>("GET", "/v1/grants", undefined, opts);
-    if (Array.isArray(body)) return body;
-    if (body && Array.isArray(body.grants)) return body.grants;
-    throw new PersonifyError("unexpected grants response");
+  /** GET /v1/profile/{user}/grants: grants for `user`, one per agent. Needs the user's key. */
+  grants(user: UserId, opts?: CallOptions): Promise<Grant[]> {
+    return this.request<Grant[]>("GET", `/v1/profile/${encodeURIComponent(user)}/grants`, undefined, opts);
+  }
+
+  /** GET /v1/me/grants: the key's own user's grants with agent names (what Nod shows). Needs a user key. */
+  async meGrants(opts?: CallOptions): Promise<MeGrantsResponse["grants"]> {
+    const body = await this.request<MeGrantsResponse>("GET", "/v1/me/grants", undefined, opts);
+    if (!body || !Array.isArray(body.grants)) throw new PersonifyError("unexpected grants response");
+    return body.grants;
   }
 
   /** GET /v1/profile/{user}/export: the user's own data, returned to them. */

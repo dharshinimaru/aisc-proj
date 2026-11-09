@@ -308,9 +308,9 @@ export class Dogfood {
   }
 }
 
-/** Build the dogfood tracker from ~/.personify/config (or PERSONIFY_API_URL/KEY). Null = disabled. */
-export function loadDogfood(opts: { home?: string; env?: NodeJS.ProcessEnv; log?: (m: string) => void } = {}): Dogfood | null {
-  const cfg = loadConfig({ home: opts.home, env: opts.env });
+/** Build the dogfood tracker from <.personify dir>/config (or PERSONIFY_API_URL/KEY). Null = disabled. */
+export function loadDogfood(opts: { dir?: string; env?: NodeJS.ProcessEnv; log?: (m: string) => void } = {}): Dogfood | null {
+  const cfg = loadConfig({ dir: opts.dir, env: opts.env });
   if (!cfg) return null;
   try {
     const client = new Personify({ apiKey: cfg.apiKey, baseUrl: cfg.apiUrl, timeoutMs: 4000 });

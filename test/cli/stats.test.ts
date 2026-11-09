@@ -169,12 +169,12 @@ describe("statsLines / statsCommand", () => {
     const prev = process.env.PERSONIFY_HOME;
     const prevUrl = process.env.PERSONIFY_API_URL;
     const prevKey = process.env.PERSONIFY_API_KEY;
-    process.env.PERSONIFY_HOME = t.home;
+    process.env.PERSONIFY_HOME = join(t.home, "scratch-personify"); // the .personify dir itself
     delete process.env.PERSONIFY_API_URL;
     delete process.env.PERSONIFY_API_KEY;
-    mkdirSync(join(t.home, ".personify"), { recursive: true });
-    writeFileSync(join(t.home, ".personify", "config"), "# nothing configured\n");
-    chmodSync(join(t.home, ".personify", "config"), 0o600);
+    mkdirSync(process.env.PERSONIFY_HOME, { recursive: true });
+    writeFileSync(join(process.env.PERSONIFY_HOME, "config"), "# nothing configured\n");
+    chmodSync(join(process.env.PERSONIFY_HOME, "config"), 0o600);
     const logs: string[] = [];
     const orig = console.log;
     console.log = (m: unknown) => void logs.push(String(m));
@@ -188,5 +188,24 @@ describe("statsLines / statsCommand", () => {
       }
     }
     expect(logs.join("\n")).toContain("PERSONIFY_API_KEY");
+  });
+});
+
+describe("makeEnv / PERSONIFY_HOME", () => {
+  it("PERSONIFY_HOME is the .personify directory itself; unset falls back to <home>/.personify", async () => {
+    const { makeEnv } = await import("../../src/cli/env.js");
+    const prev = process.env.PERSONIFY_HOME;
+    try {
+      delete process.env.PERSONIFY_HOME;
+      expect(makeEnv("/home/u", 0).personifyDir).toBe("/home/u/.personify");
+      process.env.PERSONIFY_HOME = "/scratch/pf";
+      const e = makeEnv("/home/u", 0);
+      expect(e.personifyDir).toBe("/scratch/pf");
+      expect(e.dbPath).toBe("/scratch/pf/personify.db");
+      expect(e.claudeDir).toBe("/home/u/.claude"); // agent configs are not relocated
+    } finally {
+      if (prev === undefined) delete process.env.PERSONIFY_HOME;
+      else process.env.PERSONIFY_HOME = prev;
+    }
   });
 });

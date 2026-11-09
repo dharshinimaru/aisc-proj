@@ -5,6 +5,8 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+export const personifyDirFor = (home: string = homedir()): string => process.env.PERSONIFY_HOME || join(home, ".personify");
+
 export interface CliEnv {
   home: string;
   personifyDir: string;
@@ -20,8 +22,11 @@ export interface CliEnv {
   port: number;
 }
 
-export function makeEnv(home: string = homedir(), port?: number): CliEnv {
-  const personifyDir = join(home, ".personify");
+/**
+ * `PERSONIFY_HOME` is the .personify directory itself (the daemon's convention), e.g. a scratch dir for
+ * the DB, config and pidfile. It does NOT relocate agent configs (~/.claude, ~/.cursor, ~/.codex); `home` does.
+ */
+export function makeEnv(home: string = homedir(), port?: number, personifyDir: string = personifyDirFor(home)): CliEnv {
   return {
     home,
     personifyDir,

@@ -253,16 +253,17 @@ export async function statsCommand(args: string[], env: CliEnv, deps: StatsDeps 
     const i = args.indexOf(n);
     return i >= 0 ? args[i + 1] : undefined;
   };
-  const cfg = loadConfig({ home: env.home });
+  const cfg = loadConfig({ dir: env.personifyDir });
   let client = deps.client;
   if (!client) {
     if (!cfg) {
       return {
         code: 1,
-        lines: ["personify stats needs PERSONIFY_API_URL and PERSONIFY_API_KEY (env or ~/.personify/config, mode 0600)."],
+        lines: ["personify stats needs PERSONIFY_API_URL and PERSONIFY_API_KEY (plus PERSONIFY_USER_KEY for the user-scoped export) in env or <.personify dir>/config, mode 0600."],
       };
     }
-    client = new Personify({ apiKey: cfg.apiKey, baseUrl: cfg.apiUrl });
+    // export is user-scoped: use the user key (falls back to the configured key)
+    client = new Personify({ apiKey: cfg.userKey, baseUrl: cfg.apiUrl });
   }
   const user = flag("--user") ?? cfg?.user;
   if (!user) return { code: 1, lines: ["personify stats: pass --user <usr_id>."] };
