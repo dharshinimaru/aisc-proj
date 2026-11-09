@@ -4,8 +4,10 @@ import { join } from "node:path";
 import type { Metrics, ReviewerResult, RunConfig } from "./runner.js";
 import { bootstrapMeanCI, mean } from "./stats.js";
 
-export type PredictorKey = "c" | "a" | "d0" | "d";
+export type PredictorKey = "z" | "c" | "a" | "d0" | "d";
+export const PREDICTOR_ORDER: PredictorKey[] = ["z", "c", "a", "d0", "d"];
 export const PREDICTOR_LABEL: Record<PredictorKey, string> = {
+  z: "(z) always-approve (p = 1)",
   c: "(c) per-repo base rate",
   a: "(a) frontier LLM + history",
   d0: "(d′) Personify engine + verified state, uncalibrated",
@@ -30,6 +32,8 @@ export interface Paired {
 export interface LevelReport {
   n: number;
   reviewers: number;
+  /** Mean share of test points labelled approved: what always-approve scores as accuracy. */
+  approveRate: number;
   predictors: Record<PredictorKey, Agg>;
   /** (d) minus (a), per reviewer, then averaged. Negative = Personify better. */
   eceDiff: Paired;
@@ -93,7 +97,9 @@ export function aggregate(results: ReviewerResult[], levels: number[]): LevelRep
     out.push({
       n,
       reviewers: rows.length,
+      approveRate: mean(rows.map((r) => r.testApprovalRate)),
       predictors: {
+        z: aggOf(rows.map((r) => at(r).z)),
         c: aggOf(rows.map((r) => at(r).c)),
         a: aggOf(rows.map((r) => at(r).a)),
         d0: aggOf(rows.map((r) => at(r).d0)),
@@ -159,12 +165,12 @@ export function renderMarkdown(r: Report): string {
   for (const g of r.gate.levels) L.push(`- n=${g.n}: **${g.status}** — ${g.detail}`);
   L.push("", `Rule: ${r.gate.rule}`, "");
 
-  L.push("## Learning curves", "", "Means over reviewers. Lower is better for Brier and ECE; ECE is per reviewer on the test window (10 equal-width bins), then averaged.", "");
-  L.push("| n past | reviewers | predictor | accuracy | Brier | ECE | cost / decision | latency ms |", "|---:|---:|---|---:|---:|---:|---:|---:|");
+L.push("## Learning curves", "", "Primary metrics are per-user **ECE** and **Brier** (lower is better), computed per reviewer on the test window (10 equal-width bins for ECE) and then averaged. Accuracy is secondary: when most reviews are approvals, always-approve already scores high accuracy, so accuracy alone says little about whether a predictor knows this reviewer.", "");
+  L.push("| n past | reviewers | approve rate | predictor | Brier | ECE | cost / decision | latency ms | accuracy (secondary) |", "|---:|---:|---:|---|---:|---:|---:|---:|---:|");
   for (const l of r.levels) {
-    (["c", "a", "d0", "d"] as PredictorKey[]).forEach((k, i) => {
+    PREDICTOR_ORDER.forEach((k, i) => {
       const a = l.predictors[k];
-      L.push(`| ${i === 0 ? l.n : ""} | ${i === 0 ? l.reviewers : ""} | ${PREDICTOR_LABEL[k]} | ${f(a.accuracy)} | ${f(a.brier)} | ${f(a.ece)} | ${usd(a.costPerDecision)} | ${f(a.latencyMs, 0)} |`);
+      L.push(`| ${i === 0 ? l.n : ""} | ${i === 0 ? l.reviewers : ""} | ${i === 0 ? f(l.approveRate, 2) : ""} | ${PREDICTOR_LABEL[k]} | ${f(a.brier)} | ${f(a.ece)} | ${usd(a.costPerDecision)} | ${f(a.latencyMs, 0)} | ${f(a.accuracy)} |`);
     });
   }
   L.push("", "## (d) vs (a), paired by reviewer", "", "| n past | reviewers | ΔECE (d−a) [95% CI] | ΔBrier (d−a) [95% CI] | (d) better / (a) better on ECE |", "|---:|---:|---|---|---:|");

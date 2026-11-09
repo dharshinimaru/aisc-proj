@@ -69,6 +69,12 @@ describe("runner", () => {
       // the pooled prior alone already fixes the shared overconfidence
       expect(r.levels[0]!.d.ece).toBeLessThan(r.levels[0]!.a.ece);
       expect(r.levels[0]!.a.parseFailures).toBe(0);
+      // always-approve: accuracy = approve rate, Brier = not-approved rate, ECE = |1 − approve rate|, free
+      const z = r.levels[30]!.z;
+      expect(z.accuracy).toBeCloseTo(r.testApprovalRate);
+      expect(z.brier).toBeCloseTo(1 - r.testApprovalRate);
+      expect(z.ece).toBeCloseTo(1 - r.testApprovalRate);
+      expect(z.costPerDecision).toBe(0);
     }
   });
 

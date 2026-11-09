@@ -16,7 +16,7 @@ function results(count: number, eceA: number, eceD: number, brierD = 0.2, n = 50
       reviewer: `r${i}`,
       testSize: 30,
       testApprovalRate: 0.8,
-      levels: { [n]: { c: m(0.1), a: m(eceA + jitter), d0: m(eceA), d: m(eceD + jitter, brierD) } },
+      levels: { [n]: { z: m(0.4), c: m(0.1), a: m(eceA + jitter), d0: m(eceA), d: m(eceD + jitter, brierD) } },
     };
   });
 }
@@ -105,8 +105,11 @@ describe("report rendering and end-to-end run on fixture data", () => {
     expect(json.perReviewer).toHaveLength(3);
     const md = readFileSync(join(dir, "report.md"), "utf8");
     expect(md).toContain("## Phase 1 gate: **INCONCLUSIVE**");
-    expect(md).toContain("| n past | reviewers | predictor |");
+    
     expect(md).toContain("(d) Personify");
+    expect(md).toContain("(z) always-approve (p = 1)");
+    expect(md).toContain("| n past | reviewers | approve rate | predictor | Brier | ECE | cost / decision | latency ms | accuracy (secondary) |");
+    expect(md).toContain("Accuracy is secondary");
     expect(md).toContain("Jev is not included");
     expect(md).toBe(renderMarkdown(report));
 

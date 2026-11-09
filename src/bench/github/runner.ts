@@ -73,8 +73,11 @@ export interface ReviewerResult {
   testSize: number;
   testApprovalRate: number;
   /** keyed by n */
-  levels: Record<number, { c: Metrics; a: Metrics; d0: Metrics; d: Metrics }>;
+  levels: Record<number, { z: Metrics; c: Metrics; a: Metrics; d0: Metrics; d: Metrics }>;
 }
+
+/** The always-approve baseline: P(approve) = 1 on every test point, no model, no cost. */
+const ALWAYS_APPROVE: Prediction = { p: 1, costUsd: 0, latencyMs: 0, parsed: true };
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : 0);
 
@@ -189,6 +192,7 @@ export async function evaluate(reviewers: ReviewerRaw[], clock: () => number = (
       }
       const calMs = (clock() - t0) / Math.max(1, lv.d.length);
       levels[n] = {
+        z: metricsFor(r.y.map(() => ALWAYS_APPROVE), r.y),
         c: metricsFor(r.baseRate, r.y),
         a: metricsFor(lv.a, r.y),
         d0: metricsFor(lv.d, r.y),
