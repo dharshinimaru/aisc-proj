@@ -30,9 +30,11 @@
     "db:migrate": "tsx src/api/dbMigrateCli.ts",
     "keys": "tsx src/api/keysCli.ts",
     "bench:collect": "tsx src/bench/github/collectCli.ts",
-    "bench:github": "tsx src/bench/github/cli.ts"
+    "bench:github": "tsx src/bench/github/cli.ts",
+    "pipeline:weekly": "tsx src/pipeline/weekly.ts"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.15",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.0.0",
     "tsx": "^4.19.0",
