@@ -39,7 +39,8 @@ export const api = {
     live() ? call("GET", `/v1/me/asks?since=${encodeURIComponent(sinceIso)}`) : mock.asks(sinceIso),
 
   reportOutcome: (req: ReportOutcomeRequest): Promise<ReportOutcomeResponse> =>
-    live() ? call("POST", "/v1/report_outcome", req) : mock.report(req.decision_id, req.outcome, req.note),
+    // A swipe is the user's own label, so it goes to the user-scoped endpoint (/v1/report_outcome needs an agent key).
+    live() ? call("POST", "/v1/me/outcomes", req) : mock.report(req.decision_id, req.outcome, req.note),
 
   getDials: (): Promise<MeDialsResponse> => (live() ? call("GET", "/v1/me/dials") : mock.dials()),
   putDial: (u: MeDialsUpdate): Promise<MeDialsResponse> =>
@@ -48,11 +49,9 @@ export const api = {
   getTrust: (): Promise<MeTrustResponse> => (live() ? call("GET", "/v1/me/trust") : mock.trust()),
 
   getGrants: (): Promise<MeGrantsResponse> => (live() ? call("GET", "/v1/me/grants") : mock.grants()),
-  /** The contract doesn't specify a POST response body, so none is relied on; refetch with getGrants. */
-  postGrant: async (req: GrantRequest): Promise<void> => {
-    if (live()) await call("POST", "/v1/me/grants", req);
-    else await mock.grant(req);
-  },
+  /** Revoke-only on /v1/me (send revoke: true); returns the user's full grant list. */
+  postGrant: (req: GrantRequest): Promise<MeGrantsResponse> =>
+    live() ? call("POST", "/v1/me/grants", req) : mock.grant(req),
 
   exportProfile: (): Promise<ProfileExport> => (live() ? call("GET", "/v1/me/export") : mock.export()),
   deleteMe: (): Promise<void> => (live() ? call("DELETE", "/v1/me") : mock.deleteMe()),

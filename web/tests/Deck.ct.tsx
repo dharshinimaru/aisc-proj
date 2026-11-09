@@ -65,4 +65,15 @@ describe("Deck", () => {
     expect(screen.getByText("Nothing needs you.")).toBeInTheDocument();
     expect(screen.getByText("Agents handled 17 things today.")).toBeInTheDocument();
   });
+
+  it("says Saving… (not 'Nothing needs you') until every swipe has landed", async () => {
+    let release!: () => void;
+    const answer = vi.fn().mockImplementation(() => new Promise((r) => { release = () => r({ ok: true }); }));
+    render(<Deck asks={[asks[0]!]} actedToday={3} answer={answer} />);
+    await userEvent.click(screen.getByRole("button", { name: "Yes" }));
+    expect(screen.getByText("Saving…")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing needs you.")).not.toBeInTheDocument();
+    release();
+    await waitFor(() => expect(screen.getByText("Nothing needs you.")).toBeInTheDocument());
+  });
 });

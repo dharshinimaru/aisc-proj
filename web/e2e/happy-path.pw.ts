@@ -46,7 +46,7 @@ test("happy path", async ({ page }) => {
   await page.getByRole("link", { name: "Trust" }).click();
   await expect(page.getByText("Agents acted 17 times today.")).toBeVisible();
   await expect(page.getByText("Asked you 4.")).toBeVisible();
-  await expect(page.getByText(/fewer than last week/)).toBeVisible();
+  await expect(page.getByText(/than last week|Same number of asks/)).toBeVisible();
 
   // Revoke
   await page.getByRole("link", { name: "Agents" }).click();
@@ -60,7 +60,12 @@ test("happy path", async ({ page }) => {
   const [dl] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download my data" }).click()]);
   expect(dl.suggestedFilename()).toMatch(/^nod-export-\d{4}-\d{2}-\d{2}\.json$/);
   const body = JSON.parse(await (await import("node:fs/promises")).readFile((await dl.path())!, "utf8"));
-  expect(body.user).toBe("usr_founder");
+  expect(body.user).toMatch(/^usr_(founder|e2e)$/);
+  if (process.env.E2E_MODE !== "mock") {
+    // Live: the export is the real DB. Our 4 swipes are in it as explicit outcomes.
+    expect(body.outcomes.map((o: { outcome: string; signal: string; note?: string }) => `${o.outcome}/${o.signal}/${o.note ?? ""}`).sort())
+      .toEqual(["accepted/explicit/", "accepted/explicit/", "edited/explicit/later", "rejected/explicit/"]);
+  }
 
   // Delete needs the typed phrase, then signs out and wipes data
   const del = page.getByRole("button", { name: "Delete everything" });

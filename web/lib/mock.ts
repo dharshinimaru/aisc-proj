@@ -78,14 +78,15 @@ export const mock = {
   async grants(): Promise<MeGrantsResponse> {
     return { grants: store().grants.map((x) => ({ ...x })) };
   },
-  async grant(req: GrantRequest): Promise<void> {
+  async grant(req: GrantRequest): Promise<MeGrantsResponse> {
     const s = store();
     if (req.revoke) {
       const hit = s.grants.find((x) => x.agent === req.agent && !x.revoked_at);
       if (hit) hit.revoked_at = new Date().toISOString();
-      return;
+      return { grants: s.grants.map((x) => ({ ...x })) };
     }
     s.grants.push({ user: USER, agent: req.agent, agent_name: req.agent, domains: req.domains, expires_at: req.expires_at ?? null, created_at: new Date().toISOString(), revoked_at: null });
+    return { grants: s.grants.map((x) => ({ ...x })) };
   },
   async export(): Promise<ProfileExport> {
     return { user: USER, exported_at: new Date().toISOString(), grants: store().grants, state: [], calibration: [], decisions: [], outcomes: [] };
