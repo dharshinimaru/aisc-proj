@@ -7,7 +7,7 @@ import { createDbFromEnv, type Db } from "../core/store/db.js";
 import { migrate } from "../core/store/migrate.js";
 import { sha256, Store } from "../core/store/store.js";
 import { createApp, type PersonifyApp } from "./app.js";
-import { IdentityCalibrator } from "./identityCalibrator.js";
+import { PersistentCalibrator } from "./persistentCalibrator.js";
 import { TokenBucketLimiter } from "./ratelimit.js";
 
 export interface Built { app: PersonifyApp; store: Store; db: Db }
@@ -30,7 +30,7 @@ export async function createAppFromEnv(env: NodeJS.ProcessEnv = process.env, opt
   const app = createApp({
     store,
     engine: new FrontierEngine({ llm, model }),
-    calibrator: new IdentityCalibrator(), // swapped for Track A's calibrator when it merges
+    calibrator: new PersistentCalibrator(store), // Track A's HierarchicalCalibrator, persisted to `calibration`
     state: new UserStateService(store, new HaikuLessonExtractor(llm)),
     limiter: new TokenBucketLimiter(Number(env.RATE_LIMIT_BURST ?? 60), Number(env.RATE_LIMIT_PER_SEC ?? 1)),
     userAuth: { userByKey: (k) => store.userByKey(k) },

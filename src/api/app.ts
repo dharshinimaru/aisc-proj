@@ -11,6 +11,7 @@ import { adminAuth, agentAuth, userAuth, type Env, type UserAuthenticator } from
 import { stateDigest } from "./digest.js";
 import type { RateLimiter } from "./ratelimit.js";
 import { meRouter } from "./me.js";
+import { isHydrating } from "./persistentCalibrator.js";
 import { deriveTruths } from "./truth.js";
 import { parseDecide, parseGrant, parseOutcome, ValidationError } from "./validate.js";
 
@@ -142,6 +143,8 @@ export function createApp(deps: AppDeps) {
 
   /** Shared by agents and by the user's own swipes in Nod. */
   async function applyOutcome(decision: DecisionRecord, req: ReturnType<typeof parseOutcome>, actor: string): Promise<ReportOutcomeResponse> {
+    // A durable calibrator must load this user's history BEFORE the new outcome exists, or replay would count it twice.
+    if (isHydrating(calibrator)) await calibrator.hydrate(decision.user, decision.domain);
     const outcome = await store.insertOutcome({ ...req });
     let applied = false;
     // Calibration: seconds-scale update, one observe per labelled question.
