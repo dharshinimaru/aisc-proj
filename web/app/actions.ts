@@ -38,3 +38,14 @@ export async function revokeGrant(agent: string, domains: string[]): Promise<Act
     return { ok: true };
   } catch (e) { return fail(e); }
 }
+
+export async function deleteEverything(confirmation: string): Promise<ActionResult> {
+  await requireSession();
+  if (confirmation !== "delete everything") return { ok: false, error: "Type “delete everything” to confirm." };
+  try {
+    await api.deleteMe();
+  } catch (e) { return fail(e); }
+  const { cookies } = await import("next/headers");
+  (await cookies()).delete("nod_session");
+  return { ok: true };
+}
