@@ -43,16 +43,15 @@ export interface MetricsSummary {
   outcome_reporting_rate: number | null;
 }
 
-/** A decision the user is asked about in Nod: an `ask` (or `interrupt`) that was shown, not shadow/holdout. */
+/** A decision awaiting the user in Nod. Deliberately has no answers/probabilities. */
 export interface AskRow {
   decision_id: DecisionId;
   agent: AgentId;
+  agent_name: string;
   domain: Domain;
   ts: string;
-  action: "ask" | "interrupt";
   questions: DecisionRecord["questions"];
-  answers: DecisionRecord["answers"];
-  answered: boolean;
+  why: string;
 }
 
 export class Store {
@@ -324,40 +323,82 @@ export class Store {
     return rows.map((r) => r.params as CalibrationParams);
   }
 
-  // ── user-scoped views (Nod) ────────────────────────────────────
+  // ── user keys (user-scoped API) ────────────────────────────────
 
-  /** Asks the user can act on: shown (not shadow, not holdout), action ask|interrupt, since `since`. */
+  /** Stores only the sha256 of the key. */
+  async createUserKey(user: UserId, key: string): Promise<void> {
+    await this.ensureUser(user);
+    await this.db.query("INSERT INTO user_keys (key_hash, user_id) VALUES ($1,$2)", [sha256(key), user]);
+  }
+
+  async userByKey(key: string): Promise<UserId | null> {
+    const rows = await this.db.query<{ user_id: string }>("SELECT user_id FROM user_keys WHERE key_hash = $1", [sha256(key)]);
+    return rows[0]?.user_id ?? null;
+  }
+
+  // ── user-scoped views (Nod) ────────────────────────────────────
+  // Nothing here selects `raw` or `answers`: /me responses carry no probabilities.
+
+  /** Asks awaiting the user: shown (not shadow/holdout), ask|interrupt, since `since`, no explicit outcome yet. */
   async listAsks(user: UserId, since: Date): Promise<AskRow[]> {
     const rows = await this.db.query(
-      `SELECT d.id, d.agent_id, d.domain, d.ts, d.action, d.questions, d.answers,
-              EXISTS (SELECT 1 FROM outcomes o WHERE o.decision_id = d.id AND o.signal = 'explicit') AS answered
-       FROM decisions d
+      `SELECT d.id, d.agent_id, a.name AS agent_name, d.domain, d.ts, d.questions, d.state_digest->>'__why' AS why
+       FROM decisions d LEFT JOIN agents a ON a.id = d.agent_id
        WHERE d.user_id = $1 AND d.ts >= $2 AND d.action IN ('ask','interrupt')
          AND d.shadow = false AND d.holdout = false
+         AND NOT EXISTS (SELECT 1 FROM outcomes o WHERE o.decision_id = d.id AND o.signal = 'explicit')
        ORDER BY d.ts DESC`,
       [user, since.toISOString()],
     );
     return rows.map((r) => ({
       decision_id: r.id as string,
       agent: r.agent_id as string,
+      agent_name: (r.agent_name as string | null) ?? (r.agent_id as string),
       domain: r.domain as string,
       ts: iso(r.ts),
-      action: r.action as "ask" | "interrupt",
       questions: r.questions as DecisionRecord["questions"],
-      answers: r.answers as DecisionRecord["answers"],
-      answered: r.answered as boolean,
+      why: (r.why as string | null) ?? "",
     }));
   }
 
-  /** Trust meter: how often agents acted vs asked (real, non-shadow, non-holdout decisions). */
-  async trustCounts(user: UserId): Promise<{ acted: number; asked: number }> {
-    const rows = await this.db.query<{ acted: number | string; asked: number | string }>(
-      `SELECT count(*) FILTER (WHERE action = 'act') AS acted,
-              count(*) FILTER (WHERE action IN ('ask','interrupt')) AS asked
-       FROM decisions WHERE user_id = $1 AND shadow = false AND holdout = false`,
+  /** Decisions the agents acted on without asking since `since` (real decisions only). */
+  async handledCount(user: UserId, since: Date): Promise<number> {
+    const rows = await this.db.query<{ n: number | string }>(
+      "SELECT count(*) AS n FROM decisions WHERE user_id = $1 AND ts >= $2 AND action = 'act' AND shadow = false AND holdout = false",
+      [user, since.toISOString()],
+    );
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  /** Trust meter over real (non-shadow, non-holdout) decisions: today (UTC) and the last `weeks` ISO weeks, most recent last. */
+  async trustMeter(user: UserId, now: Date, weeks = 8) {
+    const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const monday = new Date(dayStart.getTime() - ((dayStart.getUTCDay() + 6) % 7) * 86_400_000);
+    const first = new Date(monday.getTime() - (weeks - 1) * 7 * 86_400_000);
+    const rows = await this.db.query<{ ts: Date; action: string }>(
+      "SELECT ts, action FROM decisions WHERE user_id = $1 AND ts >= $2 AND shadow = false AND holdout = false",
+      [user, first.toISOString()],
+    );
+    const today = { acted: 0, asked: 0 };
+    const buckets = Array.from({ length: weeks }, (_, i) => ({
+      week_start: new Date(first.getTime() + i * 7 * 86_400_000).toISOString().slice(0, 10), acted: 0, asked: 0,
+    }));
+    for (const r of rows) {
+      const ts = new Date(r.ts);
+      const key = r.action === "act" ? "acted" : "asked";
+      if (ts >= dayStart) today[key]++;
+      const idx = Math.floor((ts.getTime() - first.getTime()) / (7 * 86_400_000));
+      if (idx >= 0 && idx < weeks) buckets[idx]![key]++;
+    }
+    return { today, weeks: buckets };
+  }
+
+  async listGrantsWithAgentNames(user: UserId): Promise<(Grant & { agent_name: string })[]> {
+    const rows = await this.db.query(
+      "SELECT g.*, a.name AS agent_name FROM grants g LEFT JOIN agents a ON a.id = g.agent_id WHERE g.user_id = $1 ORDER BY g.created_at",
       [user],
     );
-    return { acted: Number(rows[0]?.acted ?? 0), asked: Number(rows[0]?.asked ?? 0) };
+    return rows.map((r) => ({ ...this.toGrant(r), agent_name: (r.agent_name as string | null) ?? (r.agent_id as string) }));
   }
 
   // ── metrics ────────────────────────────────────────────────────

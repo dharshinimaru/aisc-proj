@@ -120,3 +120,12 @@ CREATE TABLE IF NOT EXISTS engine_versions (
   eval          JSONB NOT NULL DEFAULT '{}',     -- holdout metrics; gate pass/fail
   rollout_pct   INTEGER NOT NULL DEFAULT 0 CHECK (rollout_pct BETWEEN 0 AND 100)
 );
+
+-- User keys for the user-scoped API (/v1/me/*, /v1/profile/*): only the sha256 of the key is stored.
+-- Separate from agent keys. Removed with the user (DELETE /v1/profile/{user}).
+CREATE TABLE IF NOT EXISTS user_keys (
+  key_hash      TEXT PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS user_keys_user ON user_keys (user_id);

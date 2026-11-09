@@ -10,6 +10,7 @@ import type { Store } from "../core/store/store.js";
 import { adminAuth, agentAuth, userAuth, type Env, type UserAuthenticator } from "./auth.js";
 import { stateDigest } from "./digest.js";
 import type { RateLimiter } from "./ratelimit.js";
+import { meRouter } from "./me.js";
 import { deriveTruths } from "./truth.js";
 import { parseDecide, parseGrant, parseOutcome, ValidationError } from "./validate.js";
 
@@ -101,7 +102,8 @@ export function createApp(deps: AppDeps) {
     const latency_ms = Math.round(performance.now() - started);
     const rec = await store.insertDecision({
       user: req.user, agent: agent.id, domain: req.domain,
-      state_digest: stateDigest(req.state), // raw state and `context` are never stored
+      // Raw state and `context` are never stored. `__why` is the short engine reason, kept so Nod can show it.
+      state_digest: { ...stateDigest(req.state), __why: out.why },
       questions: req.questions, raw: out.raw, answers, action, threshold,
       engine_version: out.engine_version, calibration_version: [...versions].sort().join(","),
       shadow, holdout, latency_ms, cost_usd: out.cost_usd,
@@ -194,6 +196,8 @@ export function createApp(deps: AppDeps) {
     const existed = await store.deleteUser(user, user);
     return { ok: true as const, deleted: existed };
   }
+
+  app.route("/v1/me", meRouter(store, deps.userAuth, { applyOutcome, changeGrant, exportProfile, deleteProfile }, now));
 
   // ── GET /v1/metrics (admin) ────────────────────────────────────
   app.get("/v1/metrics", adminAuth(deps.adminKeyHash), async (c) => c.json(await store.metrics()));
