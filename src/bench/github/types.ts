@@ -50,5 +50,5 @@ export interface PrRecord extends PrFeatures {
 
 export interface CollectState {
   repos: string[];
-  progress: Record<string, { cursor: string | null; done: boolean; prs: number; error?: string }>;
+  progress: Record<string, { cursor: string | null; done: boolean; prs: number; error?: string; /** no more PRs exist; false/absent means done only because maxPrsPerRepo was reached */ exhausted?: boolean }>;
 }

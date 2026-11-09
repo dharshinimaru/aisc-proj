@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -190,5 +190,35 @@ describe("minMinority", () => {
     ];
     expect([...reviewerHistories(events, 5).keys()]).toEqual(["always-approves", "mixed"]);
     expect([...reviewerHistories(events, 5, 2).keys()]).toEqual(["mixed"]);
+  });
+});
+
+describe("deepening", () => {
+  const rv = (who: string, state: string, d: number) => ({ who, state, at: `2026-02-${String(d).padStart(2, "0")}T00:00:00Z` });
+  const pages = {
+    "o/r": [
+      [pr(1, [rv("bob", "APPROVED", 1)]), pr(2, [rv("bob", "APPROVED", 2)])],
+      [pr(3, [rv("bob", "APPROVED", 3)]), pr(4, [rv("bob", "APPROVED", 4)])],
+    ],
+  };
+  it("resumes a repo that stopped at the PR cap once the cap is raised, and then stays done", async () => {
+    const dir = tmp();
+    const first = fakeGh(pages);
+    await collect({ dir, gh: first.gh, sleep: async () => {}, repos: ["o/r"], maxPrsPerRepo: 2, pageSize: 2, minMinority: 0 });
+    expect(first.calls).toHaveLength(1);
+    const second = fakeGh(pages);
+    await collect({ dir, gh: second.gh, sleep: async () => {}, repos: ["o/r"], maxPrsPerRepo: 10, pageSize: 2, minMinority: 0 });
+    expect(second.calls.map((c) => c.cursor)).toEqual(["1"]);
+    expect(loadPrRecords(dir).map((p) => p.number)).toEqual([1, 2, 3, 4]);
+    const third = fakeGh(pages);
+    await collect({ dir, gh: third.gh, sleep: async () => {}, repos: ["o/r"], maxPrsPerRepo: 10, pageSize: 2, minMinority: 0 });
+    expect(third.calls).toHaveLength(0); // exhausted, not just capped
+  });
+  it("a torn final line from an in-flight append is ignored by the loader", () => {
+    const dir = tmp();
+    const rec = parsePrNode("o/r", pr(1, [rv("bob", "APPROVED", 1)]))!;
+    mkdirSync(join(dir, "prs"));
+    writeFileSync(join(dir, "prs", "o__r.jsonl"), `${JSON.stringify(rec)}\n{"repo":"o/r","num`);
+    expect(loadPrRecords(dir)).toHaveLength(1);
   });
 });

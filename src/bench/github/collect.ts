@@ -230,7 +230,9 @@ export async function collect(opts: CollectOptions): Promise<CollectResult> {
 
   const collectRepo = async (repo: string): Promise<void> => {
     const prog = (state.progress[repo] ??= { cursor: null, done: false, prs: 0 });
-    if (prog.done || stop) return;
+    // A repo that stopped at the PR cap (not because it ran out of PRs) resumes when the cap is raised.
+    if ((prog.done && (prog.exhausted || prog.prs >= maxPrs)) || stop) return;
+    prog.done = false;
     const [owner, name] = repo.split("/");
     if (!owner || !name) return;
     let n = pageSize;
@@ -263,6 +265,7 @@ export async function collect(opts: CollectOptions): Promise<CollectResult> {
         delete prog.error;
         if (!info.hasNextPage) {
           prog.done = true;
+          prog.exhausted = true;
           break;
         }
         saveState(opts.dir, state);
@@ -282,7 +285,8 @@ export async function collect(opts: CollectOptions): Promise<CollectResult> {
   };
 
   // Repo-level worker pool.
-  const queue = [...state.repos];
+  // An explicit --repos list is the work list (in that order); otherwise everything saved in state.
+  const queue = opts.repos?.length ? [...opts.repos] : [...state.repos];
   const worker = async () => {
     for (let repo = queue.shift(); repo !== undefined; repo = queue.shift()) await collectRepo(repo);
   };

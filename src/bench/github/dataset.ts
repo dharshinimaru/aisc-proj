@@ -4,6 +4,16 @@ import { join } from "node:path";
 import { deriveLabel, type DropReason } from "./labels.js";
 import type { PrRecord, RawReview, ReviewEvent } from "./types.js";
 
+/** Skips blank lines and a torn final line (a collector may be appending while we read). */
+function parseLine(line: string): PrRecord | null {
+  if (!line.trim()) return null;
+  try {
+    return JSON.parse(line) as PrRecord;
+  } catch {
+    return null;
+  }
+}
+
 export function loadPrRecords(dir: string): PrRecord[] {
   const pd = join(dir, "prs");
   if (!existsSync(pd)) return [];
@@ -12,9 +22,8 @@ export function loadPrRecords(dir: string): PrRecord[] {
     if (!f.endsWith(".jsonl")) continue;
     const seen = new Set<number>();
     for (const line of readFileSync(join(pd, f), "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      const rec = JSON.parse(line) as PrRecord;
-      if (seen.has(rec.number)) continue;
+      const rec = parseLine(line);
+      if (!rec || seen.has(rec.number)) continue;
       seen.add(rec.number);
       out.push(rec);
     }
@@ -92,9 +101,8 @@ export function loadEvents(dir: string, stats?: LabelStats): ReviewEvent[] {
     // A run killed between appending a page and saving its cursor re-fetches that page on resume.
     const seen = new Set<number>();
     for (const line of readFileSync(join(pd, f), "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      const rec = JSON.parse(line) as PrRecord;
-      if (seen.has(rec.number)) continue;
+      const rec = parseLine(line);
+      if (!rec || seen.has(rec.number)) continue;
       seen.add(rec.number);
       events.push(...toEvents([rec], stats));
     }
