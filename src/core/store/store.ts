@@ -21,7 +21,19 @@ import type {
 import type { Db, Queryable, Row } from "./db.js";
 
 export const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
-export const newId = (prefix: string): string => `${prefix}_${randomUUID().replace(/-/g, "")}`;
+let lastMs = 0;
+let seq = 0;
+/**
+ * Ids sort in creation order within a process: 12 hex of ms timestamp, a 4-hex sequence, then 16 hex random.
+ * Queries order by (ts, id), so two rows that land in the same timestamp tick still come back in insert order
+ * (matters for "the latest outcome is the label" and for replaying outcomes into the calibrator).
+ */
+export const newId = (prefix: string): string => {
+  const ms = Math.max(Date.now(), lastMs);
+  seq = ms === lastMs ? seq + 1 : 0;
+  if (seq > 0xffff) { lastMs = ms + 1; seq = 0; } else lastMs = ms;
+  return `${prefix}_${lastMs.toString(16).padStart(12, "0")}${seq.toString(16).padStart(4, "0")}${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+};
 
 const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
 const isoOrNull = (v: unknown): string | null => (v == null ? null : iso(v));

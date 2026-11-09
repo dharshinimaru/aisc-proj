@@ -28,20 +28,36 @@ const objOf = (keys: string[]) => ({
   additionalProperties: false,
 });
 
-/** JSON schema for structured output: one entry per question, keyed over the DECLARED options only. */
-export function buildOutputSchema(questions: Record<string, Question>): Record<string, unknown> {
+/**
+ * JSON schema for structured output: one entry per question, keyed over the DECLARED options only,
+ * plus the indices of the verified preferences that informed the answers. There is no free-text field:
+ * the model never writes the `why` (it is templated from our own data).
+ */
+export function buildOutputSchema(questions: Record<string, Question>, verifiedCount = 0): Record<string, unknown> {
   const props: Record<string, unknown> = {};
   for (const [name, q] of Object.entries(questions)) {
     if (q.type === "choice") props[name] = objOf(q.options);
     else if (q.type === "score") props[name] = objOf(scoreKeys(q.min, q.max));
     else props[name] = objOf(["yes"]);
   }
-  return {
-    type: "object",
-    properties: { answers: { type: "object", properties: props, required: Object.keys(props), additionalProperties: false }, why: { type: "string" } },
-    required: ["answers", "why"],
-    additionalProperties: false,
+  const properties: Record<string, unknown> = {
+    answers: { type: "object", properties: props, required: Object.keys(props), additionalProperties: false },
   };
+  if (verifiedCount > 0) {
+    properties.supporting = {
+      type: "array",
+      items: { type: "integer", enum: Array.from({ length: verifiedCount }, (_, i) => i) },
+      maxItems: 3,
+    };
+  }
+  return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
+}
+
+/** Output budget sized to the declared questions (JSON entries are cheap; truncation would be an error). */
+export function maxTokensFor(questions: Record<string, Question>): number {
+  let entries = 0;
+  for (const q of Object.values(questions)) entries += q.type === "choice" ? q.options.length : q.type === "score" ? q.max - q.min + 1 : 1;
+  return Math.min(4000, 120 + 24 * entries + 24 * Object.keys(questions).length);
 }
 
 function normalize(keys: string[], dist: unknown): Record<string, number> {

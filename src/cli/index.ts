@@ -2,8 +2,8 @@
 /**
  * personify CLI (Track C).
  *
- * Set PERSONIFY_HOME to run against a sandbox directory instead of your real home
- * (agent configs, ~/.personify and the daemon all follow it).
+ * PERSONIFY_HOME is the .personify directory itself (DB, config, audit log, pidfile; same as the daemon).
+ * It does not relocate agent configs such as ~/.claude.
  */
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,6 +15,7 @@ import { inboxLines } from "./inbox.js";
 import { runInit } from "./init.js";
 import { readlinePrompter } from "./io.js";
 import { confirmRule, listRulesLines } from "./rulesCmd.js";
+import { statsCommand } from "./stats.js";
 import { statusLines } from "./status.js";
 
 const COMMANDS: Record<string, string> = {
@@ -22,6 +23,7 @@ const COMMANDS: Record<string, string> = {
   status: "what I've learned, what's connected, mode per decision type",
   rules: "list rules (id, strength, scope, active); `rules confirm <id>` to confirm one",
   inbox: "decisions made for you, escalations, drift caught",
+  stats: "production metrics from the Decision API: ask rate, accuracy, undo rate, calibration, shadow accuracy",
   forget: "delete one rule (`forget <id>`), or `forget --all [--yes]` to wipe everything",
   disconnect: "remove personify hooks and stop the daemon (keeps your data)",
 };
@@ -33,7 +35,7 @@ function usage(): void {
 
 export async function main(argv: string[]): Promise<number> {
   const [command = "help", ...rest] = argv;
-  const env = makeEnv(process.env.PERSONIFY_HOME || homedir());
+  const env = makeEnv(homedir());
   const print = (lines: string[]): void => void console.log(lines.join("\n"));
 
   switch (command) {
@@ -49,6 +51,11 @@ export async function main(argv: string[]): Promise<number> {
     case "status":
       print(await statusLines(env));
       return 0;
+    case "stats": {
+      const r = await statsCommand(rest, env);
+      print(r.lines);
+      return r.code;
+    }
     case "rules": {
       if (rest[0] === "confirm") {
         const r = confirmRule(env, rest[1] ?? "");

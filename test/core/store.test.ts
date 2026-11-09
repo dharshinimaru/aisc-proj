@@ -48,6 +48,25 @@ describe("store", () => {
     expect(outs[0]!.final).toBe("x");
   });
 
+  it("returns outcomes in insert order even when timestamps tie", async () => {
+    const d = await store.insertDecision(decision());
+    const kinds = ["accepted", "rejected", "edited", "undone", "returned", "disputed"] as const;
+    const sent: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      const outcome = kinds[i % kinds.length]!;
+      sent.push(outcome);
+      await store.insertOutcome({ decision_id: d.id, outcome, signal: "explicit" });
+    }
+    expect((await store.listOutcomesForDecision(d.id)).map((o) => o.outcome)).toEqual(sent);
+  });
+
+  it("ids sort in creation order", async () => {
+    const { newId } = await import("../../src/core/store/store.js");
+    const ids = Array.from({ length: 5000 }, () => newId("out"));
+    expect([...ids].sort()).toEqual(ids);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it("grants: domain, expiry and revocation", async () => {
     await store.upsertGrant({ user: "usr_a", agent: "agt_a", domains: ["coding"], expires_at: null });
     expect(await store.hasActiveGrant("usr_a", "agt_a", "coding")).toBe(true);
