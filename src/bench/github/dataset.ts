@@ -10,8 +10,13 @@ export function loadPrRecords(dir: string): PrRecord[] {
   const out: PrRecord[] = [];
   for (const f of readdirSync(pd).sort()) {
     if (!f.endsWith(".jsonl")) continue;
+    const seen = new Set<number>();
     for (const line of readFileSync(join(pd, f), "utf8").split("\n")) {
-      if (line.trim()) out.push(JSON.parse(line) as PrRecord);
+      if (!line.trim()) continue;
+      const rec = JSON.parse(line) as PrRecord;
+      if (seen.has(rec.number)) continue;
+      seen.add(rec.number);
+      out.push(rec);
     }
   }
   return out;
@@ -84,8 +89,14 @@ export function loadEvents(dir: string, stats?: LabelStats): ReviewEvent[] {
   const events: ReviewEvent[] = [];
   for (const f of readdirSync(pd).sort()) {
     if (!f.endsWith(".jsonl")) continue;
+    // A run killed between appending a page and saving its cursor re-fetches that page on resume.
+    const seen = new Set<number>();
     for (const line of readFileSync(join(pd, f), "utf8").split("\n")) {
-      if (line.trim()) events.push(...toEvents([JSON.parse(line) as PrRecord], stats));
+      if (!line.trim()) continue;
+      const rec = JSON.parse(line) as PrRecord;
+      if (seen.has(rec.number)) continue;
+      seen.add(rec.number);
+      events.push(...toEvents([rec], stats));
     }
   }
   return events;

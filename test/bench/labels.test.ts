@@ -74,3 +74,20 @@ describe("toEvents / reviewerHistories with the new labels", () => {
     expect([...reviewerHistories(ev, 1, 0).keys()]).toEqual(["amy", "bob"]);
   });
 });
+
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadEvents, loadPrRecords } from "../../src/bench/github/dataset.js";
+
+describe("resume safety", () => {
+  it("ignores a page that was appended twice after an interrupted run", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dup-"));
+    mkdirSync(join(dir, "prs"));
+    const rec = { repo: "o/r", number: 7, title: "t", summary: "", additions: 1, deletions: 1, changedFiles: 1, authorAssociation: "NONE", labels: [], createdAt: t(0), commitDates: [], reviews: [rv("APPROVED", 1)] };
+    const line = JSON.stringify(rec);
+    writeFileSync(join(dir, "prs", "o__r.jsonl"), `${line}\n${line}\n`);
+    expect(loadPrRecords(dir)).toHaveLength(1);
+    expect(loadEvents(dir)).toHaveLength(1);
+  });
+});
