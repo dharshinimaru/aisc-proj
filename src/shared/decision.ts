@@ -258,3 +258,49 @@ export interface Calibrator {
   /** Weekly refit of pooled priors. */
   refitPriors(): Promise<void>;
 }
+
+// ─── User-scoped endpoints for the Nod web app (/v1/me/*) ─────────────
+// Authenticated with a user key (hashed at rest, separate from agent keys).
+// These responses never contain probabilities, thresholds or calibration.
+
+/** GET /v1/me/asks?since=ISO — decisions with action "ask" awaiting the user. */
+export interface MeAsk {
+  decision_id: DecisionId;
+  ts: string;
+  agent: { id: AgentId; name: string };
+  domain: Domain;
+  /** One-line description of what the agent wants to do, from the caller's state. */
+  summary: string;
+  /** For each question: its name, type, and options (choice) — never the scores. */
+  questions: { name: string; type: QuestionType; options?: string[]; instructions: string }[];
+  why: string;
+}
+export interface MeAsksResponse {
+  asks: MeAsk[];
+  /** Decisions the agents acted on without asking in the same window. */
+  handled_count: number;
+}
+
+/** GET /v1/me/dials, PUT /v1/me/dials (body: MeDialsUpdate). */
+export interface MeDialsResponse {
+  dials: { domain: Domain; level: DialLevel }[];
+}
+export interface MeDialsUpdate {
+  domain: Domain;
+  level: DialLevel;
+}
+
+/** GET /v1/me/trust — the trust meter. */
+export interface MeTrustResponse {
+  today: { acted: number; asked: number };
+  /** Most recent week last. */
+  weeks: { week_start: string; acted: number; asked: number }[];
+}
+
+/** GET /v1/me/grants, POST /v1/me/grants (body: GrantRequest with revoke: true to revoke). */
+export interface MeGrantsResponse {
+  grants: (Grant & { agent_name: string })[];
+}
+
+/** Swipe chips Nod offers on "Not like that"; sent as report_outcome.note. */
+export const NOD_CHIPS = ["cheaper", "later", "nonstop", "other"] as const;
