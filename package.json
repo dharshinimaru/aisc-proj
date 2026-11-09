@@ -36,7 +36,11 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.4.0",
+    "@electric-sql/pglite": "^0.5.15",
+    "@hono/node-server": "^2.1.6",
+    "@neondatabase/serverless": "^1.2.0",
     "better-sqlite3": "^13.0.3",
+    "hono": "^4.13.17",
     "ignore": "^7.0.14"
   }
 }
