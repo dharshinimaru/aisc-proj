@@ -1,13 +1,13 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { agentName, CHIPS, type Chip, type Swipe } from "@/lib/outcome";
-import type { AskItem } from "@/lib/types";
+import { CHIPS, type Chip, type Swipe } from "@/lib/outcome";
+import type { MeAsk } from "@/lib/types";
 
 export type AnswerFn = (decisionId: string, swipe: Swipe, chip?: Chip, note?: string) => Promise<{ ok: boolean; error?: string }>;
 
 const THRESHOLD = 100;
 
-export function Deck({ asks, actedToday, answer }: { asks: AskItem[]; actedToday: number; answer: AnswerFn }) {
+export function Deck({ asks, actedToday, answer }: { asks: MeAsk[]; actedToday: number; answer: AnswerFn }) {
   const [queue, setQueue] = useState(asks);
   const [handled, setHandled] = useState(0);
   const [picking, setPicking] = useState(false);
@@ -104,7 +104,7 @@ export function Deck({ asks, actedToday, answer }: { asks: AskItem[]; actedToday
         }}
         onPointerCancel={() => { start.current = null; setDrag({ x: 0, y: 0, active: false }); }}
       >
-        <p className="tag">{agentName(current.agent)} · {current.domain}</p>
+        <p className="tag">{current.agent.name} · {current.domain}</p>
         <h2>{current.summary}</h2>
         <p className="why">{current.why}</p>
         {hint && <p className="tag" aria-hidden="true">{hint}</p>}

@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Deck } from "@/components/Deck";
-import type { AskItem } from "@/lib/types";
+import type { MeAsk } from "@/lib/types";
 
-const asks: AskItem[] = [
-  { decision_id: "dec_1", agent: "agt_travel", domain: "travel", ts: "t", summary: "Book the 8am nonstop", why: "You like mornings." },
-  { decision_id: "dec_2", agent: "agt_pay", domain: "payments", ts: "t", summary: "Renew the domain", why: "Always ask." },
+const asks: MeAsk[] = [
+  { decision_id: "dec_1", agent: { id: "agt_travel", name: "Travel agent" }, domain: "travel", ts: "t", questions: [], summary: "Book the 8am nonstop", why: "You like mornings." },
+  { decision_id: "dec_2", agent: { id: "agt_pay", name: "Payments agent" }, domain: "payments", ts: "t", questions: [], summary: "Renew the domain", why: "Always ask." },
 ];
 const ok = () => vi.fn().mockResolvedValue({ ok: true });
 
@@ -15,7 +15,7 @@ describe("Deck", () => {
     render(<Deck asks={asks} actedToday={3} answer={ok()} />);
     expect(screen.getByText("Book the 8am nonstop")).toBeInTheDocument();
     expect(screen.getByText("You like mornings.")).toBeInTheDocument();
-    expect(screen.getByText(/travel · travel|travel$/i, { exact: false })).toBeInTheDocument();
+    expect(screen.getByText("Travel agent · travel")).toBeInTheDocument();
   });
 
   it("Yes reports accepted and advances", async () => {
