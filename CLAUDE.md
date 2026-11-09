@@ -4,7 +4,9 @@ Personify is a personal decision model for AI agents. Agents ask typed questions
 
 Source of truth: "Personify — Technical Spec" (Nov 8, 2026). **We are building Phase 1, "Prove it"**: frontier engine + API, per-user calibration, the GitHub PR benchmark, founder dogfooding. Gate to Phase 2: **Personify beats a frontier LLM given the same history, on per-user calibration.**
 
-Out of scope until its gate passes: the Nod consumer app, the design-partner rollout, per-decision billing, SOC 2, in-cloud enterprise deploys, adapters/fine-tuning. Don't build them.
+**Nod is a web application** (not a native app). In Phase 1 it is founder-only: the daily check-in deck, the autonomy dial, the trust meter and grants ("Sign in with Nod"). It runs on the same Decision API and every swipe is an explicit outcome label. Public launch, the warm-up quiz for new users and the monthly mirror wait for later phases.
+
+Out of scope until its gate passes: public Nod sign-up, the design-partner rollout, per-decision billing, SOC 2, in-cloud enterprise deploys, adapters/fine-tuning. Don't build them.
 
 ## Rules for every agent
 
@@ -22,12 +24,12 @@ Out of scope until its gate passes: the Nod consumer app, the design-partner rol
 
 ## Stack
 
-TypeScript (strict, ESM, NodeNext) · Node ≥20 · Hono for the HTTP API (runs on Node and Vercel) · Postgres (Neon in prod, `@electric-sql/pglite` in tests/dev) · `@anthropic-ai/sdk` for the Stage 0 engine (Haiku for cheap questions, Sonnet when needed) · vitest.
+TypeScript (strict, ESM, NodeNext) · Node ≥20 · Next.js (App Router) for the Nod web app in `web/` · Hono for the HTTP API (runs on Node and Vercel) · Postgres (Neon in prod, `@electric-sql/pglite` in tests/dev) · `@anthropic-ai/sdk` for the Stage 0 engine (Haiku for cheap questions, Sonnet when needed) · vitest.
 
 ## Architecture
 
 ```
-agents (SDK / HTTP)          founder dogfood (existing hook daemon → SDK)
+agents (SDK / HTTP)    founder dogfood (hook daemon → SDK)    Nod web app (web/: deck, dial, trust meter, grants)
         │ decide / report_outcome / profile
         ▼
 src/api      Decision API: auth (agent keys), grants, rate limits, dials, audit
@@ -50,6 +52,9 @@ HTTP service, Stage 0 frontier engine, user state, outcome store, grants/export/
 ### Track C — SDK, dogfood, pipeline (`src/sdk/`, `src/pipeline/`, `src/daemon/`, `src/engine/`, `src/cli/`)
 TypeScript SDK, wiring the existing coding-agent hook daemon to the API as the first client (founder dogfooding), and the weekly pipeline.
 
+### Track D — Nod web app (`web/`)
+Next.js app on Vercel: daily check-in deck (swipe yes / no / "not like that" + quick chips → report_outcome, signal explicit), per-domain autonomy dial, trust meter ("Agents acted N times. Asked you M."), grants list with one-tap revoke, export and delete. Shows reasons (`why`), never probabilities or calibration. Talks only to the Decision API (user-scoped endpoints); no direct DB access.
+
 The existing hook daemon (`src/daemon`, `src/hook`, `src/engine`, `src/ingest`) is the dogfood client. Keep its fail-open guarantees: any API error → agent default behavior.
 
 ## Phase 1 definition of done
@@ -59,3 +64,4 @@ The existing hook daemon (`src/daemon`, `src/hook`, `src/engine`, `src/ingest`) 
 3. GitHub PR benchmark runs on ≥ 50 reviewers with learning curves at 0/10/50/200 past outcomes, against (a) frontier LLM + history in context and (c) per-repo base rate.
 4. Founder dogfooding: every coding-agent decision event calls `decide` in shadow and reports an outcome.
 5. Export and delete work and are tested.
+6. Nod (founder-only) is deployed: the deck shows every `ask` from the last 24 hours, each swipe becomes an outcome, and the trust meter reflects real counts.
