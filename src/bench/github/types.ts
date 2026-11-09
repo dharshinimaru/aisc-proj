@@ -44,7 +44,7 @@ export interface RawReview {
 export interface PrRecord extends PrFeatures {
   createdAt: string;
   reviews: RawReview[];
-  /** authoredDate of the PR's non-merge commits (last 100), ascending. Rebases keep authoredDate, so these mark real new work. */
+  /** authoredDate of the PR's non-merge commits (last 60), ascending. Rebases keep authoredDate, so these mark real new work. */
   commitDates: string[];
 }
 

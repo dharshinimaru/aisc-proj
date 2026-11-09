@@ -98,9 +98,9 @@ describe("parsePrNode", () => {
   });
   it("keeps non-merge commit authoredDates sorted, dropping merge commits", () => {
     const node = { ...pr(1, []), commits: { nodes: [
-      { commit: { authoredDate: "2026-01-05T00:00:00Z", parents: { totalCount: 1 } } },
-      { commit: { authoredDate: "2026-01-02T00:00:00Z", parents: { totalCount: 1 } } },
-      { commit: { authoredDate: "2026-01-06T00:00:00Z", parents: { totalCount: 2 } } },
+      { commit: { authoredDate: "2026-01-05T00:00:00Z", messageHeadline: "Fix the thing" } },
+      { commit: { authoredDate: "2026-01-02T00:00:00Z", messageHeadline: "Add tests" } },
+      { commit: { authoredDate: "2026-01-06T00:00:00Z", messageHeadline: "Merge branch 'main' into feature" } },
     ] } };
     expect(parsePrNode("o/r", node)!.commitDates).toEqual(["2026-01-02T00:00:00Z", "2026-01-05T00:00:00Z"]);
   });

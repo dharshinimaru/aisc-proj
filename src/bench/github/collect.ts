@@ -73,7 +73,7 @@ const PR_PAGE = `query($owner:String!,$name:String!,$cursor:String,$n:Int!){
         number title bodyText additions deletions changedFiles authorAssociation createdAt
         author{login __typename}
         labels(first:10){nodes{name}}
-        commits(last:100){nodes{commit{authoredDate parents(first:2){totalCount}}}}
+        commits(last:60){nodes{commit{authoredDate messageHeadline}}}
         reviews(first:20){nodes{state submittedAt bodyText author{login __typename} comments(first:3){nodes{bodyText}}}}
       }
     }
@@ -97,6 +97,9 @@ export function summarize(body: string, max = 280): string {
   const s = body.replace(/\s+/g, " ").trim();
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
+
+/** Merge commits (e.g. "Merge branch 'main' into x") are not new author work. Matched by subject: a per-commit `parents` connection costs ~10x the rate limit. */
+const MERGE_SUBJECT = /^Merge (branch|pull request|remote-tracking branch|commit|tag) /;
 
 const TRIVIAL = /^(lgtm|looks good|thanks|thank you|nice|great|ship it|:?\+1:?|👍)/i;
 
@@ -133,7 +136,7 @@ export function parsePrNode(repo: string, node: unknown): PrRecord | null {
   reviews.sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
   const commitDates = arr(obj(n.commits).nodes)
     .map((c) => obj(obj(c).commit))
-    .filter((c) => str(c.authoredDate) && num(obj(c.parents).totalCount) <= 1) // drop merge commits
+    .filter((c) => str(c.authoredDate) && !MERGE_SUBJECT.test(str(c.messageHeadline))) // drop merge commits
     .map((c) => str(c.authoredDate))
     .sort();
   return {
