@@ -22,8 +22,8 @@ function results(count: number, eceA: number, eceD: number, brierD = 0.2, n = 50
 }
 
 describe("gate", () => {
-  const lv = (r: ReviewerResult[], levels = [50, 200]) => aggregate(r, levels);
-  const both = (a: number, d: number, count = 60, brierD = 0.2) => [...results(count, a, d, brierD, 50), ...results(count, a, d, brierD, 200).map((r, i) => ({ ...r, reviewer: `s${i}` }))];
+  const lv = (r: ReviewerResult[], levels = [25, 50]) => aggregate(r, levels);
+  const both = (a: number, d: number, count = 60, brierD = 0.2) => [...results(count, a, d, brierD, 25), ...results(count, a, d, brierD, 50).map((r, i) => ({ ...r, reviewer: `s${i}` }))];
 
   it("PASS when (d) has clearly lower ECE at both gate levels with ≥50 reviewers", () => {
     expect(gate(lv(both(0.3, 0.1))).verdict).toBe("PASS");
@@ -40,7 +40,7 @@ describe("gate", () => {
     expect(g.levels.every((l) => l.status === "underpowered")).toBe(true);
   });
   it("INCONCLUSIVE when a gate level has no reviewers", () => {
-    expect(gate(lv(results(60, 0.3, 0.1, 0.2, 50))).verdict).toBe("INCONCLUSIVE");
+    expect(gate(lv(results(60, 0.3, 0.1, 0.2, 25))).verdict).toBe("INCONCLUSIVE");
   });
   it("INCONCLUSIVE when the CI straddles zero", () => {
     const noisy = results(60, 0.2, 0.2, 0.2, 50).map((r, i) => {

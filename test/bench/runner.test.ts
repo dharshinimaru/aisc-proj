@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { meteredLlm } from "../../src/bench/github/llm.js";
-import { collectPredictions, evaluate, DEFAULT_CONFIG, metricsFor, type RunConfig } from "../../src/bench/github/runner.js";
+import { collectPredictions, evaluate, planRun, DEFAULT_CONFIG, metricsFor, type RunConfig } from "../../src/bench/github/runner.js";
 import type { ReviewEvent } from "../../src/bench/github/types.js";
 import { ev, mockLlm } from "./helpers.js";
 
-const cfg: RunConfig = { ...DEFAULT_CONFIG, levels: [0, 10, 30], testSize: 10, contextCap: 50, concurrency: 3 };
+const cfg: RunConfig = { ...DEFAULT_CONFIG, levels: [0, 10, 30], extended: [], testSize: 10, contextCap: 50, concurrency: 3 };
 
 /** 60 chronological reviews, 60% approvals, deterministic. */
 function reviewerEvents(name: string, offset: number): ReviewEvent[] {
@@ -120,5 +120,54 @@ describe("runner", () => {
     );
     expect(m).toMatchObject({ accuracy: 1, costPerDecision: 0.02, latencyMs: 200, parseFailures: 1, n: 2 });
     expect(m.brier).toBeCloseTo(0.01);
+  });
+
+  describe("extended checkpoints", () => {
+    // r1..r5 have 60 reviews; give r1 and r2 enough not_approved to meet the extended bar.
+    const ext = { n: 40, minReviews: 50, minMinority: 10 };
+    const extCfg: RunConfig = { ...cfg, levels: [0, 10], extended: [ext] };
+    const hist = new Map(histories);
+
+    it("runs the extended level only for reviewers meeting its bar, and reports the plan without any LLM", () => {
+      // 60 reviews, 40% not_approved → all five meet minMinority 10; raise the bar to exclude some.
+      const strict: RunConfig = { ...extCfg, extended: [{ ...ext, minReviews: 61 }] };
+      expect(planRun(hist, strict).rows.find((r) => r.n === 40)!.reviewers).toBe(0);
+      const rows = planRun(hist, extCfg).rows;
+      expect(rows.map((r) => [r.n, r.reviewers])).toEqual([[0, 5], [10, 5], [40, 5]]);
+      expect(rows.find((r) => r.n === 40)!.calls).toBe(5 * (2 * 10 + 40));
+    });
+
+    it("a reviewer lacking history for n is not planned for it (60 − 10 test = 50 ≥ 40; but not 51)", () => {
+      const tooDeep: RunConfig = { ...extCfg, extended: [{ ...ext, n: 51 }] };
+      expect(planRun(hist, tooDeep).rows.find((r) => r.n === 51)!.reviewers).toBe(0);
+    });
+
+    it("computes primary levels for everyone before any extended level", async () => {
+      const { llm, requests } = mockLlm();
+      const m = meteredLlm(llm, { maxCostUsd: 100 });
+      const order: string[] = [];
+      const res = await collectPredictions({ histories: hist, allEvents, llm: m, config: extCfg, log: (x) => order.push(x) });
+      expect(res.truncated).toBe(false);
+      expect(Object.keys(res.reviewers[0]!.levels).map(Number)).toEqual([0, 10, 40]);
+      const lastPrimary = order.map((x, i) => (x.includes("primary done") ? i : -1)).reduce((a, b) => Math.max(a, b));
+      const firstExtended = order.findIndex((x) => x.includes("n=40 done"));
+      expect(lastPrimary).toBeLessThan(firstExtended);
+      expect(requests.length).toBeGreaterThan(0);
+    });
+
+    it("when the budget dies during extended levels, every primary checkpoint is kept and the run says so", async () => {
+      // Measure the primary-only cost, then give just a little more.
+      const probe = meteredLlm(mockLlm().llm, { maxCostUsd: 100 });
+      await collectPredictions({ histories: hist, allEvents, llm: probe, config: { ...extCfg, extended: [] } });
+      const budget = probe.spent + 0.012;
+      const m = meteredLlm(mockLlm().llm, { maxCostUsd: budget });
+      const res = await collectPredictions({ histories: hist, allEvents, llm: m, config: extCfg });
+      expect(res.truncated).toBe(true);
+      expect(res.extendedOnly).toBe(true);
+      expect(res.reviewers).toHaveLength(5);
+      for (const r of res.reviewers) expect(Object.keys(r.levels).map(Number)).toEqual(expect.arrayContaining([0, 10]));
+      expect(res.reviewers.some((r) => r.levels[40])).toBe(true);
+      expect(res.reviewers.every((r) => r.levels[40])).toBe(false);
+    });
   });
 });

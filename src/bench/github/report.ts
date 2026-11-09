@@ -61,18 +61,29 @@ export interface Gate {
 export interface Report {
   generatedAt: string;
   config: RunConfig & { maxCostUsd: number };
-  collected: { reviewersEligible: number; reviewersEvaluated: number; reviewsTotal: number };
+  collected: {
+    reviewersEligible: number;
+    reviewersEvaluated: number;
+    reviewsTotal: number;
+    /** Reviewers meeting each bar, over the cached data: (a) ≥230 & ≥10, (b) ≥100 & ≥10, (c) ≥50 & ≥5 (reviews & not_approved). */
+    bars: { a: number; b: number; c: number };
+  };
   spendUsd: number;
   llmCalls: { fresh: number; cached: number };
   truncated: boolean;
+  /** Budget ran out after every primary checkpoint finished; only extended ones are partial. */
+  truncatedExtendedOnly: boolean;
   truncatedReason?: string;
+  /** Primary checkpoints: every eligible reviewer with enough history. The gate reads these. */
   levels: LevelReport[];
+  /** Extended checkpoints: bar-(a)/(b) subsets only, reported separately and not part of the gate. */
+  extendedLevels: LevelReport[];
   gate: Gate;
   perReviewer: ReviewerResult[];
   notes: string[];
 }
 
-export const GATE_LEVELS = [50, 200];
+export const GATE_LEVELS = [25, 50];
 export const GATE_MIN_REVIEWERS = 50;
 export const BRIER_TOLERANCE = 0.002;
 
@@ -117,7 +128,8 @@ export function aggregate(results: ReviewerResult[], levels: number[]): LevelRep
 /**
  * Phase 1 gate: does Personify (d) beat the frontier LLM given the same history (a), on per-user calibration?
  *
- * Evaluated at n = 50 and n = 200 past outcomes (n = 0 and 10 are in the table but are warm-up).
+ * Evaluated at n = 25 and n = 50 past outcomes (n = 0 and 10 are warm-up; n = 100 and 200 are reported
+ * separately for the small bar-(a)/(b) subsets and are too few reviewers to gate on).
  * A level PASSES when mean per-reviewer ECE(d) − ECE(a) < 0 with the 95% paired-bootstrap CI
  * (resampling reviewers) entirely below 0, and Brier(d) is not worse than Brier(a) by more than 0.002.
  * It FAILS when the mean ECE difference is ≥ 0, or Brier is worse by more than the tolerance.
@@ -156,28 +168,49 @@ export function gate(levels: LevelReport[], opts = { gateLevels: GATE_LEVELS, mi
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : "–");
 const usd = (x: number) => (x === 0 ? "$0" : `$${x < 0.01 ? x.toFixed(5) : x.toFixed(4)}`);
 
-export function renderMarkdown(r: Report): string {
-  const L: string[] = [];
-  L.push("# Personify — GitHub PR review benchmark", "");
-  L.push(`Generated ${r.generatedAt}. Model: \`${r.config.model}\`. Reviewers evaluated: ${r.collected.reviewersEvaluated} of ${r.collected.reviewersEligible} eligible. Spend: ${usd(r.spendUsd)} of ${usd(r.config.maxCostUsd)} (${r.llmCalls.fresh} fresh calls, ${r.llmCalls.cached} cached).`, "");
-  if (r.truncated) L.push(`> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. Only completed reviewers are included.`, "");
-  L.push(`## Phase 1 gate: **${r.gate.verdict}**`, "", `*${r.gate.question}*`, "", r.gate.summary, "");
-  for (const g of r.gate.levels) L.push(`- n=${g.n}: **${g.status}** — ${g.detail}`);
-  L.push("", `Rule: ${r.gate.rule}`, "");
-
-L.push("## Learning curves", "", "Primary metrics are per-user **ECE** and **Brier** (lower is better), computed per reviewer on the test window (10 equal-width bins for ECE) and then averaged. Accuracy is secondary: when most reviews are approvals, always-approve already scores high accuracy, so accuracy alone says little about whether a predictor knows this reviewer.", "");
+function levelTable(L: string[], levels: LevelReport[]): void {
   L.push("| n past | reviewers | approve rate | predictor | Brier | ECE | cost / decision | latency ms | accuracy (secondary) |", "|---:|---:|---:|---|---:|---:|---:|---:|---:|");
-  for (const l of r.levels) {
+  for (const l of levels) {
     PREDICTOR_ORDER.forEach((k, i) => {
       const a = l.predictors[k];
       L.push(`| ${i === 0 ? l.n : ""} | ${i === 0 ? l.reviewers : ""} | ${i === 0 ? f(l.approveRate, 2) : ""} | ${PREDICTOR_LABEL[k]} | ${f(a.brier)} | ${f(a.ece)} | ${usd(a.costPerDecision)} | ${f(a.latencyMs, 0)} | ${f(a.accuracy)} |`);
     });
   }
-  L.push("", "## (d) vs (a), paired by reviewer", "", "| n past | reviewers | ΔECE (d−a) [95% CI] | ΔBrier (d−a) [95% CI] | (d) better / (a) better on ECE |", "|---:|---:|---|---|---:|");
-  for (const l of r.levels) {
+}
+
+function pairedTable(L: string[], levels: LevelReport[]): void {
+  L.push("| n past | reviewers | ΔECE (d−a) [95% CI] | ΔBrier (d−a) [95% CI] | (d) better / (a) better on ECE |", "|---:|---:|---|---|---:|");
+  for (const l of levels) {
     L.push(`| ${l.n} | ${l.reviewers} | ${f(l.eceDiff.mean, 4)} [${f(l.eceDiff.lo, 4)}, ${f(l.eceDiff.hi, 4)}] | ${f(l.brierDiff.mean, 4)} [${f(l.brierDiff.lo, 4)}, ${f(l.brierDiff.hi, 4)}] | ${l.dWinsEce} / ${l.aWinsEce} |`);
   }
-  const fails = r.levels.reduce((s, l) => s + l.predictors.a.parseFailures + l.predictors.d.parseFailures, 0);
+}
+
+export function renderMarkdown(r: Report): string {
+  const L: string[] = [];
+  L.push("# Personify — GitHub PR review benchmark", "");
+  L.push(`Generated ${r.generatedAt}. Model: \`${r.config.model}\` for both (a) and (d). Reviewers evaluated: ${r.collected.reviewersEvaluated} of ${r.collected.reviewersEligible} eligible (bars over the cached data: (a) ≥230 reviews & ≥10 not-approved: ${r.collected.bars.a}; (b) ≥100 & ≥10: ${r.collected.bars.b}; (c) ≥50 & ≥5: ${r.collected.bars.c}). Spend: ${usd(r.spendUsd)} of ${usd(r.config.maxCostUsd)} (${r.llmCalls.fresh} fresh calls, ${r.llmCalls.cached} cached).`, "");
+  if (r.truncated) {
+    L.push(r.truncatedExtendedOnly
+      ? `> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. All primary checkpoints completed; the extended (n ≥ 100) checkpoints are partial.`
+      : `> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. Only reviewers whose primary checkpoints completed are included.`, "");
+  }
+  L.push(`## Phase 1 gate: **${r.gate.verdict}**`, "", `*${r.gate.question}*`, "", r.gate.summary, "");
+  for (const g of r.gate.levels) L.push(`- n=${g.n}: **${g.status}** — ${g.detail}`);
+  L.push("", `Rule: ${r.gate.rule}`, "");
+
+  L.push("## Learning curves", "", "Primary metrics are per-user **ECE** and **Brier** (lower is better), computed per reviewer on the test window (10 equal-width bins for ECE) and then averaged. Accuracy is secondary: when most reviews are approvals, always-approve already scores high accuracy, so accuracy alone says little about whether a predictor knows this reviewer.", "");
+  levelTable(L, r.levels);
+  L.push("", "## (d) vs (a), paired by reviewer", "", "Per-reviewer difference, averaged; 95% percentile-bootstrap CI over reviewers. Negative = Personify better.", "");
+  pairedTable(L, r.levels);
+
+  if (r.extendedLevels.length > 0) {
+    L.push("", "## Extended checkpoints (bar-(a)/(b) subsets, reported separately)", "", "n = 100 runs only for reviewers meeting bar (b) with enough history; n = 200 only for bar (a). These are different, smaller, higher-volume reviewer sets than the primary table, so do not read them as a continuation of the same curve.", "");
+    levelTable(L, r.extendedLevels);
+    L.push("");
+    pairedTable(L, r.extendedLevels);
+  }
+  const all = [...r.levels, ...r.extendedLevels];
+  const fails = all.reduce((s, l) => s + l.predictors.a.parseFailures + l.predictors.d.parseFailures, 0);
   L.push("", `Unparseable LLM answers (fallback used): ${fails}.`, "", "## Notes and caveats", "");
   for (const n of r.notes) L.push(`- ${n}`);
   L.push("");

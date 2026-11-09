@@ -22,8 +22,18 @@ import { predictFrontier, predictPersonifyRaw, RepoBaseRate, type LlmPredictorOp
 import { mapPool, shuffled } from "./stats.js";
 import type { ReviewEvent } from "./types.js";
 
+/** A learning-curve level run only for reviewers meeting a stricter bar, reported separately. */
+export interface ExtendedLevel {
+  n: number;
+  minReviews: number;
+  minMinority: number;
+}
+
 export interface RunConfig {
+  /** Checkpoints run for every eligible reviewer (those with enough history). */
   levels: number[];
+  /** Extra checkpoints for the bar-(a)/(b) subsets; run after all primary levels so a budget cut can't damage the main table. */
+  extended: ExtendedLevel[];
   testSize: number;
   contextCap: number;
   model: string;
@@ -33,8 +43,12 @@ export interface RunConfig {
 }
 
 export const DEFAULT_CONFIG: RunConfig = {
-  levels: [0, 10, 50, 200],
-  testSize: 30,
+  levels: [0, 10, 25, 50],
+  extended: [
+    { n: 100, minReviews: 100, minMinority: 10 }, // bar (b)
+    { n: 200, minReviews: 230, minMinority: 10 }, // bar (a)
+  ],
+  testSize: 25,
   contextCap: 100,
   model: "claude-haiku-5-5",
   concurrency: 8,
@@ -98,9 +112,59 @@ export function metricsFor(preds: Prediction[], y: number[], extraLatencyMs = 0)
 
 export interface Pass1Result {
   reviewers: ReviewerRaw[];
+  /** The budget ran out. If `extendedOnly`, every primary checkpoint finished and only extended ones are partial. */
   truncated: boolean;
+  extendedOnly: boolean;
   truncatedReason?: string;
   skipped: string[];
+}
+
+type Opts = LlmPredictorOptions;
+
+async function computeLevel(
+  opts: Opts,
+  config: RunConfig,
+  reviewer: string,
+  hist: ReviewEvent[],
+  test: ReviewEvent[],
+  n: number,
+): Promise<ReviewerRaw["levels"][number]> {
+  const past = n === 0 ? [] : hist.slice(hist.length - n);
+  const a = await mapPool(test, config.concurrency, (e) => predictFrontier(opts, past, e.pr, reviewer));
+  const d = await mapPool(test, config.concurrency, (e) => predictPersonifyRaw(opts, past, e.pr, reviewer));
+  const window = await mapPool(past, config.concurrency, async (e, j) => ({
+    p: (await predictPersonifyRaw(opts, past.slice(0, j), e.pr, reviewer)).p,
+    y: (e.label === "approved" ? 1 : 0) as 0 | 1,
+  }));
+  return { a, d, window };
+}
+
+export interface PlanRow {
+  n: number;
+  reviewers: number;
+  /** Upper bound on LLM calls (before the response cache). */
+  calls: number;
+}
+
+/** Which reviewers run which levels, and a rough call count, with no LLM involved. */
+export function planRun(histories: Map<string, ReviewEvent[]>, config: RunConfig): { chosen: string[]; rows: PlanRow[] } {
+  const names = [...histories.keys()];
+  const chosen = (config.maxReviewers ? shuffled(names, config.seed).slice(0, config.maxReviewers) : names).filter(
+    (r) => histories.get(r)!.length >= config.testSize + 1,
+  );
+  const rows: PlanRow[] = [];
+  const add = (n: number, who: string[]) => rows.push({ n, reviewers: who.length, calls: who.length * (2 * config.testSize + n) });
+  for (const n of config.levels) add(n, chosen.filter((r) => histories.get(r)!.length - config.testSize >= n));
+  for (const x of config.extended) add(x.n, chosen.filter((r) => extendedEligible(histories.get(r)!, config, x)));
+  return { chosen, rows };
+}
+
+function extendedEligible(events: ReviewEvent[], config: RunConfig, x: ExtendedLevel): boolean {
+  return (
+    events.length >= x.minReviews &&
+    events.filter((e) => e.label === "not_approved").length >= x.minMinority &&
+    events.length - config.testSize >= x.n
+  );
 }
 
 export async function collectPredictions(args: {
@@ -112,54 +176,60 @@ export async function collectPredictions(args: {
 }): Promise<Pass1Result> {
   const { config, llm } = args;
   const log = args.log ?? (() => {});
-  const names = [...args.histories.keys()];
-  const chosen = config.maxReviewers ? shuffled(names, config.seed).slice(0, config.maxReviewers) : names;
+  const { chosen } = planRun(args.histories, config);
+  const skipped = [...args.histories.keys()].filter((r) => args.histories.get(r)!.length < config.testSize + 1);
   const baseRate = new RepoBaseRate(args.allEvents);
-  const opts: LlmPredictorOptions = { llm, model: config.model, contextCap: config.contextCap };
-  const out: ReviewerRaw[] = [];
-  const skipped: string[] = [];
+  const opts: Opts = { llm, model: config.model, contextCap: config.contextCap };
+  const out = new Map<string, ReviewerRaw>();
+  const split = (r: string) => {
+    const events = args.histories.get(r)!;
+    return { hist: events.slice(0, events.length - config.testSize), test: events.slice(events.length - config.testSize), events };
+  };
+  const done = (): ReviewerRaw[] => chosen.filter((r) => out.has(r)).map((r) => out.get(r)!);
 
+  // Phase 1: primary checkpoints for everyone.
   for (const reviewer of chosen) {
-    const events = args.histories.get(reviewer)!;
-    if (events.length < config.testSize + 1) {
-      skipped.push(reviewer);
-      continue;
-    }
-    const hist = events.slice(0, events.length - config.testSize);
-    const test = events.slice(events.length - config.testSize);
+    const { hist, test } = split(reviewer);
     const cutoff = test[0]!.ts;
+    const raw: ReviewerRaw = {
+      reviewer,
+      historyLen: hist.length,
+      y: test.map((e) => (e.label === "approved" ? 1 : 0)),
+      repos: test.map((e) => e.pr.repo),
+      baseRate: test.map((e) => baseRate.predict(e.pr.repo, cutoff)),
+      levels: {},
+    };
     try {
-      const raw: ReviewerRaw = {
-        reviewer,
-        historyLen: hist.length,
-        y: test.map((e) => (e.label === "approved" ? 1 : 0)),
-        repos: test.map((e) => e.pr.repo),
-        baseRate: test.map((e) => baseRate.predict(e.pr.repo, cutoff)),
-        levels: {},
-      };
-      for (const n of config.levels.filter((l) => l <= hist.length)) {
-        const past = n === 0 ? [] : hist.slice(hist.length - n);
-        const [a, d, window] = [
-          await mapPool(test, config.concurrency, (e) => predictFrontier(opts, past, e.pr, reviewer)),
-          await mapPool(test, config.concurrency, (e) => predictPersonifyRaw(opts, past, e.pr, reviewer)),
-          await mapPool(past, config.concurrency, async (e, j) => ({
-            p: (await predictPersonifyRaw(opts, past.slice(0, j), e.pr, reviewer)).p,
-            y: (e.label === "approved" ? 1 : 0) as 0 | 1,
-          })),
-        ];
-        raw.levels[n] = { a, d, window };
-      }
-      out.push(raw);
-      log(`${reviewer}: done (${out.length}/${chosen.length}) spent $${llm.spent.toFixed(3)}`);
+      for (const n of config.levels.filter((l) => l <= hist.length)) raw.levels[n] = await computeLevel(opts, config, reviewer, hist, test, n);
     } catch (e) {
       if (e instanceof BudgetExceededError) {
-        log(`budget exhausted at ${reviewer}; reporting ${out.length} completed reviewers`);
-        return { reviewers: out, truncated: true, truncatedReason: e.message, skipped };
+        log(`budget exhausted during primary levels at ${reviewer}; ${out.size} reviewers complete`);
+        return { reviewers: done(), truncated: true, extendedOnly: false, truncatedReason: e.message, skipped };
       }
       throw e;
     }
+    out.set(reviewer, raw);
+    log(`${reviewer}: primary done (${out.size}/${chosen.length}) spent $${llm.spent.toFixed(3)}`);
   }
-  return { reviewers: out, truncated: false, skipped };
+
+  // Phase 2: extended checkpoints, bar-(a)/(b) subsets only.
+  for (const x of config.extended) {
+    for (const reviewer of chosen) {
+      const { hist, test, events } = split(reviewer);
+      if (!extendedEligible(events, config, x)) continue;
+      try {
+        out.get(reviewer)!.levels[x.n] = await computeLevel(opts, config, reviewer, hist, test, x.n);
+        log(`${reviewer}: n=${x.n} done, spent $${llm.spent.toFixed(3)}`);
+      } catch (e) {
+        if (e instanceof BudgetExceededError) {
+          log(`budget exhausted during extended level n=${x.n}; primary levels are complete`);
+          return { reviewers: done(), truncated: true, extendedOnly: true, truncatedReason: e.message, skipped };
+        }
+        throw e;
+      }
+    }
+  }
+  return { reviewers: done(), truncated: false, extendedOnly: false, skipped };
 }
 
 // ── Pass 2 ──────────────────────────────────────────────────────────
