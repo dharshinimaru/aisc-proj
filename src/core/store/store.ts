@@ -411,7 +411,8 @@ export class Store {
       await q.query("DELETE FROM calibration WHERE user_id = $1", [user]);
       await q.query("DELETE FROM audit_log WHERE user_id = $1", [user]);
       await q.query("DELETE FROM users WHERE id = $1", [user]);
-      await this.audit({ actor, action: "delete", user: null, ref: sha256(user), meta: { existed } }, q);
+      // The actor is the user when self-serve: record a role, not the id, so no raw id survives deletion.
+      await this.audit({ actor: actor === user ? "user" : actor, action: "delete", user: null, ref: sha256(user), meta: { existed } }, q);
       return existed;
     });
   }
