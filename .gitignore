@@ -9,3 +9,6 @@ dist/
 .DS_Store
 coverage/
 .claude/settings.local.json
+
+# benchmark cache (collected PR data, LLM cache, reports)
+data/bench/
