@@ -25,9 +25,11 @@
     "audit:rejects": "tsx src/engine/auditRejects.ts",
     "ceiling": "tsx src/engine/ceilingCli.ts",
     "clean:rules": "tsx src/engine/ruleCleanupCli.ts",
-    "seed:verification": "tsx src/engine/verificationRulesCli.ts"
+    "seed:verification": "tsx src/engine/verificationRulesCli.ts",
+    "pipeline:weekly": "tsx src/pipeline/weekly.ts"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.15",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.0.0",
     "tsx": "^4.19.0",
