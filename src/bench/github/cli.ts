@@ -16,7 +16,7 @@ const numFlag = (name: string): number | undefined => {
 
 const maxCost = numFlag("max-cost");
 if (maxCost === undefined) {
-  console.error("usage: npm run bench:github -- --max-cost <usd> [--dir data/bench] [--model claude-haiku-5-5] [--reviewers N] [--test-size 30] [--context-cap 100] [--concurrency 8] [--min-reviews 230] [--min-cr 10]");
+  console.error("usage: npm run bench:github -- --max-cost <usd> [--dir data/bench] [--model claude-haiku-5-5] [--reviewers N] [--test-size 30] [--context-cap 100] [--concurrency 8] [--min-reviews 230] [--min-minority 10]");
   console.error("--max-cost is required: the run makes many paid LLM calls and stops when this budget is spent.");
   process.exit(2);
 }
@@ -28,7 +28,7 @@ const report = await runGithubBench({
   llm: createAnthropicBenchLlm(),
   maxCostUsd: maxCost,
   minReviews: numFlag("min-reviews"),
-  minChangesRequested: numFlag("min-cr"),
+  minMinority: numFlag("min-minority"),
   config: {
     ...(flag("model") ? { model: flag("model")! } : {}),
     ...(numFlag("reviewers") ? { maxReviewers: numFlag("reviewers")! } : {}),

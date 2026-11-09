@@ -13,7 +13,7 @@ describe("RepoBaseRate (c)", () => {
   const events = [
     ev(1, "approved", {}, "2026-01-01T00:00:00Z"),
     ev(2, "approved", {}, "2026-01-02T00:00:00Z"),
-    ev(3, "changes_requested", {}, "2026-01-03T00:00:00Z"),
+    ev(3, "not_approved", {}, "2026-01-03T00:00:00Z"),
     ev(4, "approved", { repo: "x/y" }, "2026-01-02T12:00:00Z"),
   ];
   const br = new RepoBaseRate(events);
@@ -34,19 +34,19 @@ describe("lessons (verified user state)", () => {
     // 40 plain approvals make base CR rate low, so lift is real.
     const h: ReviewEvent[] = [];
     let n = 1;
-    for (let i = 0; i < 4; i++) h.push(ev(n++, "changes_requested", { labels: ["risky"], title: label(n) }));
+    for (let i = 0; i < 4; i++) h.push(ev(n++, "not_approved", { labels: ["risky"], title: label(n) }));
     h.push(ev(n++, "approved", { labels: ["risky"] }));
     for (let i = 0; i < 40; i++) h.push(ev(n++, "approved", { labels: ["plain"] }));
     const lessons = mineLessons(h);
     const risky = lessons.find((l) => l.text.includes('"risky"'));
     expect(risky).toMatchObject({ support: 4, contradictions: 1, verified: true });
-    expect(risky!.text).toMatch(/^Requests changes/);
+    expect(risky!.text).toMatch(/^Does not approve/);
   });
   it("does not promote with only 2 supporting outcomes, or with too many contradictions", () => {
-    const few = [ev(1, "changes_requested", { labels: ["x"] }), ev(2, "changes_requested", { labels: ["x"] }), ...Array.from({ length: 30 }, (_, i) => ev(3 + i, "approved", { labels: ["y"] }))];
+    const few = [ev(1, "not_approved", { labels: ["x"] }), ev(2, "not_approved", { labels: ["x"] }), ...Array.from({ length: 30 }, (_, i) => ev(3 + i, "approved", { labels: ["y"] }))];
     expect(mineLessons(few).some((l) => l.text.includes('"x"'))).toBe(false);
     const noisy = [
-      ...Array.from({ length: 3 }, (_, i) => ev(1 + i, "changes_requested", { labels: ["z"] })),
+      ...Array.from({ length: 3 }, (_, i) => ev(1 + i, "not_approved", { labels: ["z"] })),
       ...Array.from({ length: 3 }, (_, i) => ev(10 + i, "approved", { labels: ["z"] })), // 3 > 3/3
       ...Array.from({ length: 30 }, (_, i) => ev(20 + i, "approved", { labels: ["y"] })),
     ];
@@ -60,7 +60,7 @@ describe("lessons (verified user state)", () => {
 
 describe("prompt", () => {
   it("includes history oldest-first and the target, and verified patterns only when given", () => {
-    const h = [ev(1, "approved"), ev(2, "changes_requested")];
+    const h = [ev(1, "approved"), ev(2, "not_approved")];
     const p = buildUserPrompt(h, pr(9, { title: "NEW TARGET" }));
     expect(p.indexOf("Change 1")).toBeLessThan(p.indexOf("Change 2"));
     expect(p).toContain("NEW TARGET");
@@ -87,7 +87,7 @@ describe("LLM predictors (a) and (d) with a mocked LLM", () => {
   it("falls back and flags parse failures", async () => {
     const { llm } = mockLlm(() => "I cannot say");
     const m = meteredLlm(llm, { maxCostUsd: 1 });
-    const p = await predictFrontier(base(m), [ev(1, "approved"), ev(2, "changes_requested")], pr(9), "bob");
+    const p = await predictFrontier(base(m), [ev(1, "approved"), ev(2, "not_approved")], pr(9), "bob");
     expect(p.parsed).toBe(false);
     expect(p.p).toBe(0.5);
   });
@@ -102,7 +102,7 @@ describe("LLM predictors (a) and (d) with a mocked LLM", () => {
     expect(m.calls).toEqual({ fresh: 1, cached: 1 });
 
     const withPattern = [
-      ...Array.from({ length: 4 }, (_, i) => ev(20 + i, "changes_requested", { labels: ["risky"] })),
+      ...Array.from({ length: 4 }, (_, i) => ev(20 + i, "not_approved", { labels: ["risky"] })),
       ...Array.from({ length: 30 }, (_, i) => ev(30 + i, "approved")),
     ];
     const spy = mockLlm();

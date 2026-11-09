@@ -9,7 +9,7 @@ const cfg: RunConfig = { ...DEFAULT_CONFIG, levels: [0, 10, 30], testSize: 10, c
 /** 60 chronological reviews, 60% approvals, deterministic. */
 function reviewerEvents(name: string, offset: number): ReviewEvent[] {
   return Array.from({ length: 60 }, (_, i) => ({
-    ...ev(offset + i, i % 5 < 3 ? "approved" : "changes_requested", { title: `${name}-pr-${i}` }, `2026-03-${String(1 + Math.floor(i / 3)).padStart(2, "0")}T${String(i % 3).padStart(2, "0")}:00:00Z`),
+    ...ev(offset + i, i % 5 < 3 ? "approved" : "not_approved", { title: `${name}-pr-${i}` }, `2026-03-${String(1 + Math.floor(i / 3)).padStart(2, "0")}T${String(i % 3).padStart(2, "0")}:00:00Z`),
     reviewer: name,
   }));
 }

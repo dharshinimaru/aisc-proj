@@ -1,7 +1,8 @@
 /** Load collected PR records into per-reviewer chronological histories. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PrRecord, ReviewEvent } from "./types.js";
+import { deriveLabel, type DropReason } from "./labels.js";
+import type { PrRecord, RawReview, ReviewEvent } from "./types.js";
 
 export function loadPrRecords(dir: string): PrRecord[] {
   const pd = join(dir, "prs");
@@ -16,17 +17,35 @@ export function loadPrRecords(dir: string): PrRecord[] {
   return out;
 }
 
-/** Flatten to one ReviewEvent per (reviewer, PR). PR features exclude reviews, so no outcome leaks into them. */
-export function toEvents(prs: PrRecord[]): ReviewEvent[] {
+export interface LabelStats {
+  labeled: number;
+  approved: number;
+  notApproved: number;
+  dropped: Record<DropReason, number>;
+}
+
+/** One ReviewEvent per (reviewer, PR), labelled by labels.ts. PR features exclude reviews, so no outcome leaks into them. */
+export function toEvents(prs: PrRecord[], stats?: LabelStats): ReviewEvent[] {
   const events: ReviewEvent[] = [];
-  for (const { reviews, createdAt: _c, ...features } of prs) {
+  for (const { reviews, commitDates, createdAt: _c, ...features } of prs) {
+    const by = new Map<string, RawReview[]>();
     for (const r of reviews) {
-      events.push({
-        reviewer: r.reviewer,
-        ts: r.submittedAt,
-        label: r.state === "APPROVED" ? "approved" : "changes_requested",
-        pr: features,
-      });
+      const l = by.get(r.reviewer);
+      if (l) l.push(r);
+      else by.set(r.reviewer, [r]);
+    }
+    for (const [reviewer, rs] of by) {
+      const res = deriveLabel(rs, commitDates ?? []);
+      if ("dropped" in res) {
+        if (stats) stats.dropped[res.dropped]++;
+        continue;
+      }
+      if (stats) {
+        stats.labeled++;
+        if (res.labeled.label === "approved") stats.approved++;
+        else stats.notApproved++;
+      }
+      events.push({ reviewer, ts: res.labeled.ts, label: res.labeled.label, pr: features });
     }
   }
   return events;
@@ -36,8 +55,8 @@ export function toEvents(prs: PrRecord[]): ReviewEvent[] {
 export function reviewerHistories(
   events: ReviewEvent[],
   minReviews: number,
-  /** Reviewers who (almost) never request changes make calibration degenerate; require some minority-class labels. */
-  minChangesRequested = 0,
+  /** Reviewers who (almost) always approve make calibration degenerate; require some not_approved labels. */
+  minMinority = 0,
 ): Map<string, ReviewEvent[]> {
   const by = new Map<string, ReviewEvent[]>();
   for (const e of events) {
@@ -48,7 +67,7 @@ export function reviewerHistories(
   const out = new Map<string, ReviewEvent[]>();
   for (const [r, list] of [...by].sort(([a], [b]) => a.localeCompare(b))) {
     if (list.length < minReviews) continue;
-    if (list.filter((e) => e.label === "changes_requested").length < minChangesRequested) continue;
+    if (list.filter((e) => e.label === "not_approved").length < minMinority) continue;
     list.sort(
       (a, b) =>
         a.ts.localeCompare(b.ts) || a.pr.repo.localeCompare(b.pr.repo) || a.pr.number - b.pr.number,
@@ -58,6 +77,24 @@ export function reviewerHistories(
   return out;
 }
 
-export function countQualifying(dir: string, minReviews: number, minChangesRequested = 0): number {
-  return reviewerHistories(toEvents(loadPrRecords(dir)), minReviews, minChangesRequested).size;
+/** Stream every cached repo file into labelled events without holding all PR records in memory. */
+export function loadEvents(dir: string, stats?: LabelStats): ReviewEvent[] {
+  const pd = join(dir, "prs");
+  if (!existsSync(pd)) return [];
+  const events: ReviewEvent[] = [];
+  for (const f of readdirSync(pd).sort()) {
+    if (!f.endsWith(".jsonl")) continue;
+    for (const line of readFileSync(join(pd, f), "utf8").split("\n")) {
+      if (line.trim()) events.push(...toEvents([JSON.parse(line) as PrRecord], stats));
+    }
+  }
+  return events;
+}
+
+export function newLabelStats(): LabelStats {
+  return { labeled: 0, approved: 0, notApproved: 0, dropped: { approved_then_requested: 0, no_verdict: 0 } };
+}
+
+export function countQualifying(dir: string, minReviews: number, minMinority = 0): number {
+  return reviewerHistories(loadEvents(dir), minReviews, minMinority).size;
 }

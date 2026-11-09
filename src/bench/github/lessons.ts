@@ -70,25 +70,25 @@ export interface MinedLesson {
 /** Mine verified lessons from past reviews (chronologically earlier than whatever will be predicted). */
 export function mineLessons(history: ReviewEvent[]): MinedLesson[] {
   if (history.length === 0) return [];
-  const cr = history.filter((e) => e.label === "changes_requested").length;
-  const baseRate = { changes_requested: cr / history.length, approved: 1 - cr / history.length };
+  const cr = history.filter((e) => e.label === "not_approved").length;
+  const baseRate = { not_approved: cr / history.length, approved: 1 - cr / history.length };
   const lessons: MinedLesson[] = [];
   for (const pred of predicatesFor(history.map((e) => e.pr))) {
     let nCr = 0;
     let nAp = 0;
     for (const e of history) {
       if (!pred.test(e.pr)) continue;
-      if (e.label === "changes_requested") nCr++;
+      if (e.label === "not_approved") nCr++;
       else nAp++;
     }
-    for (const label of ["changes_requested", "approved"] as const) {
-      const support = label === "changes_requested" ? nCr : nAp;
-      const contradictions = label === "changes_requested" ? nAp : nCr;
+    for (const label of ["not_approved", "approved"] as const) {
+      const support = label === "not_approved" ? nCr : nAp;
+      const contradictions = label === "not_approved" ? nAp : nCr;
       if (support < MIN_SUPPORT || contradictions > support * MAX_CONTRADICTION_RATIO) continue;
       const precision = support / (support + contradictions);
       if (precision < baseRate[label] + MIN_LIFT) continue;
       lessons.push({
-        text: `${label === "approved" ? "Approves" : "Requests changes on"} PRs when ${pred.text}`,
+        text: `${label === "approved" ? "Approves" : "Does not approve"} PRs when ${pred.text}`,
         support,
         contradictions,
         verified: true,

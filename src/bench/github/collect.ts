@@ -15,7 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { countQualifying } from "./dataset.js";
-import type { CollectState, PrRecord } from "./types.js";
+import type { CollectState, PrRecord, RawReview } from "./types.js";
 
 const execFileP = promisify(execFile);
 
@@ -46,8 +46,12 @@ export interface CollectOptions {
   targetReviewers?: number; // stop once this many reviewers qualify
   /** 200 past outcomes + a test window, so the n=200 learning-curve point is populated. */
   minReviews?: number;
-  /** A qualifying reviewer also needs this many CHANGES_REQUESTED, else their labels are all one class. */
-  minChangesRequested?: number;
+  /** A qualifying reviewer also needs this many not_approved labels, else their labels are all one class. */
+  minMinority?: number;
+  /** Repos collected in parallel. */
+  concurrency?: number;
+  /** Discovery keeps repos with at least this many merged PRs. */
+  minMergedPrs?: number;
   maxPrsPerRepo?: number;
   maxRepos?: number;
   pageSize?: number;
@@ -57,7 +61,7 @@ export interface CollectOptions {
 
 const REPO_SEARCH = `query($q:String!){
   rateLimit{remaining resetAt}
-  search(query:$q,type:REPOSITORY,first:100){nodes{... on Repository{nameWithOwner}}}
+  search(query:$q,type:REPOSITORY,first:100){nodes{... on Repository{nameWithOwner pullRequests(states:MERGED){totalCount}}}}
 }`;
 
 const PR_PAGE = `query($owner:String!,$name:String!,$cursor:String,$n:Int!){
@@ -69,11 +73,15 @@ const PR_PAGE = `query($owner:String!,$name:String!,$cursor:String,$n:Int!){
         number title bodyText additions deletions changedFiles authorAssociation createdAt
         author{login __typename}
         labels(first:10){nodes{name}}
-        reviews(first:30){nodes{state submittedAt author{login __typename}}}
+        commits(last:100){nodes{commit{authoredDate parents(first:2){totalCount}}}}
+        reviews(first:20){nodes{state submittedAt bodyText author{login __typename} comments(first:3){nodes{bodyText}}}}
       }
     }
   }
 }`;
+
+/** Languages searched when discovering repos, so the scan isn't one ecosystem. */
+export const DISCOVERY_LANGS = ["TypeScript", "Python", "Go", "Rust", "Java", "C++", "C#", "JavaScript", "Kotlin", "Swift", "Ruby", "PHP", "C", "Scala", "Elixir", "Dart"];
 
 // ── Parsing (defensive: GraphQL nodes can be null for deleted users, etc.) ──
 
@@ -90,27 +98,44 @@ export function summarize(body: string, max = 280): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
+const TRIVIAL = /^(lgtm|looks good|thanks|thank you|nice|great|ship it|:?\+1:?|👍)/i;
+
+/**
+ * A comment is substantive when it has ≥ 20 characters of text and isn't just a short pleasantry
+ * ("LGTM, thanks!"). A review is substantive if its body or any of its first inline comments is.
+ */
+export function isSubstantive(...texts: string[]): boolean {
+  return texts.some((t) => {
+    const s = t.replace(/\s+/g, " ").trim();
+    return s.length >= 20 && !(TRIVIAL.test(s) && s.length < 60);
+  });
+}
+
 export function parsePrNode(repo: string, node: unknown): PrRecord | null {
   const n = obj(node);
   const author = obj(n.author);
   const authorLogin = str(author.login);
   if (!n.number || !str(n.createdAt)) return null;
-  const seen = new Set<string>();
-  const reviews: PrRecord["reviews"] = [];
-  const raw = arr(obj(n.reviews).nodes)
-    .map(obj)
-    .filter((r) => str(r.submittedAt))
-    .sort((a, b) => str(a.submittedAt).localeCompare(str(b.submittedAt)));
-  for (const r of raw) {
+  const reviews: RawReview[] = [];
+  for (const r of arr(obj(n.reviews).nodes).map(obj)) {
     const state = str(r.state);
-    if (state !== "APPROVED" && state !== "CHANGES_REQUESTED") continue;
+    if (!str(r.submittedAt)) continue;
+    if (state !== "APPROVED" && state !== "CHANGES_REQUESTED" && state !== "COMMENTED") continue;
     const who = obj(r.author);
     const login = str(who.login);
     if (!login || isBot(who) || login === authorLogin) continue;
-    if (seen.has(login)) continue; // first decisive verdict per reviewer per PR
-    seen.add(login);
-    reviews.push({ reviewer: login, state, submittedAt: str(r.submittedAt) });
+    const rec: RawReview = { reviewer: login, state, submittedAt: str(r.submittedAt) };
+    if (state === "COMMENTED") {
+      rec.substantive = isSubstantive(str(r.bodyText), ...arr(obj(r.comments).nodes).map((c) => str(obj(c).bodyText)));
+    }
+    reviews.push(rec);
   }
+  reviews.sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+  const commitDates = arr(obj(n.commits).nodes)
+    .map((c) => obj(obj(c).commit))
+    .filter((c) => str(c.authoredDate) && num(obj(c.parents).totalCount) <= 1) // drop merge commits
+    .map((c) => str(c.authoredDate))
+    .sort();
   return {
     repo,
     number: num(n.number),
@@ -123,6 +148,7 @@ export function parsePrNode(repo: string, node: unknown): PrRecord | null {
     labels: arr(obj(n.labels).nodes).map((l) => str(obj(l).name)).filter(Boolean),
     createdAt: str(n.createdAt),
     reviews,
+    commitDates,
   };
 }
 
@@ -155,9 +181,9 @@ export async function collect(opts: CollectOptions): Promise<CollectResult> {
   const log = opts.log ?? (() => {});
   const target = opts.targetReviewers ?? 50;
   const minReviews = opts.minReviews ?? 230;
-  const minCr = opts.minChangesRequested ?? 10;
+  const minMinority = opts.minMinority ?? 10;
   const maxPrs = opts.maxPrsPerRepo ?? 1500;
-  const pageSize = opts.pageSize ?? 50;
+  const pageSize = opts.pageSize ?? 25;
   const reserve = opts.reserve ?? 100;
   mkdirSync(join(opts.dir, "prs"), { recursive: true });
 
@@ -192,28 +218,38 @@ export async function collect(opts: CollectOptions): Promise<CollectResult> {
   if (opts.repos?.length) {
     for (const r of opts.repos) if (!state.repos.includes(r)) state.repos.push(r);
   } else if (state.repos.length === 0) {
-    const since = new Date(now().getTime() - 30 * 86400_000).toISOString().slice(0, 10);
-    const res = await call(REPO_SEARCH, { q: `stars:>3000 pushed:>${since} archived:false sort:stars` });
-    const names = arr(obj(obj(obj(res).data).search).nodes)
-      .map((n) => str(obj(n).nameWithOwner))
-      .filter(Boolean);
-    state.repos = names.slice(0, opts.maxRepos ?? 100);
-    log(`discovered ${state.repos.length} repos`);
+    state.repos = await discoverRepos({ call, now, log, maxRepos: opts.maxRepos ?? 40, minMergedPrs: opts.minMergedPrs ?? 1500 });
   }
   saveState(opts.dir, state);
 
+  let stop = false;
   let stoppedEarly = false;
-  for (const repo of state.repos) {
+
+  const collectRepo = async (repo: string): Promise<void> => {
     const prog = (state.progress[repo] ??= { cursor: null, done: false, prs: 0 });
-    if (prog.done) continue;
+    if (prog.done || stop) return;
     const [owner, name] = repo.split("/");
-    if (!owner || !name) continue;
+    if (!owner || !name) return;
+    let n = pageSize;
+    let failures = 0;
     try {
-      while (prog.prs < maxPrs) {
-        const res = await call(PR_PAGE, { owner, name, cursor: prog.cursor, n: pageSize });
+      while (prog.prs < maxPrs && !stop) {
+        let res: unknown;
+        try {
+          res = await call(PR_PAGE, { owner, name, cursor: prog.cursor, n });
+        } catch (e) {
+          // Heavy pages can time out server-side: halve the page and try again before giving up.
+          if (n > 5 && failures < 3) {
+            failures++;
+            n = Math.max(5, Math.floor(n / 2));
+            log(`${repo}: page failed (${(e as Error).message.slice(0, 80)}); retrying with ${n} PRs/page`);
+            continue;
+          }
+          throw e;
+        }
         const conn = obj(obj(obj(obj(res).data).repository).pullRequests);
         const records = arr(conn.nodes)
-          .map((n) => parsePrNode(repo, n))
+          .map((x) => parsePrNode(repo, x))
           .filter((r): r is PrRecord => r !== null);
         if (records.length > 0) {
           appendFileSync(prFile(opts.dir, repo), records.map((r) => JSON.stringify(r)).join("\n") + "\n");
@@ -234,18 +270,52 @@ export async function collect(opts: CollectOptions): Promise<CollectResult> {
       log(`${repo}: giving up for now (${prog.error})`);
     }
     saveState(opts.dir, state);
-    const q = countQualifying(opts.dir, minReviews, minCr);
-    log(`${repo}: ${prog.prs} PRs; ${q} reviewers with ≥${minReviews} reviews (≥${minCr} changes-requested)`);
+    const q = countQualifying(opts.dir, minReviews, minMinority);
+    log(`${repo}: ${prog.prs} PRs; ${q} reviewers with ≥${minReviews} reviews and ≥${minMinority} not_approved`);
     if (q >= target) {
+      stop = true;
       stoppedEarly = true;
-      break;
     }
-  }
+  };
+
+  // Repo-level worker pool.
+  const queue = [...state.repos];
+  const worker = async () => {
+    for (let repo = queue.shift(); repo !== undefined; repo = queue.shift()) await collectRepo(repo);
+  };
+  await Promise.all(Array.from({ length: Math.max(1, opts.concurrency ?? 1) }, worker));
 
   return {
     repos: Object.values(state.progress).filter((p) => p.done).length,
     prs: Object.values(state.progress).reduce((s, p) => s + p.prs, 0),
-    qualifyingReviewers: countQualifying(opts.dir, minReviews, minCr),
+    qualifyingReviewers: countQualifying(opts.dir, minReviews, minMinority),
     stoppedEarly,
   };
+}
+
+/** Active (pushed in the last 30 days) repos across languages, most merged PRs first. */
+async function discoverRepos(a: {
+  call: (q: string, v: Record<string, string | number | null>) => Promise<unknown>;
+  now: () => Date;
+  log: (m: string) => void;
+  maxRepos: number;
+  minMergedPrs: number;
+}): Promise<string[]> {
+  const since = new Date(a.now().getTime() - 30 * 86400_000).toISOString().slice(0, 10);
+  const found = new Map<string, number>();
+  for (const lang of DISCOVERY_LANGS) {
+    try {
+      const res = await a.call(REPO_SEARCH, { q: `stars:>1500 language:${lang} pushed:>${since} archived:false sort:stars` });
+      for (const node of arr(obj(obj(obj(res).data).search).nodes).map(obj)) {
+        const name = str(node.nameWithOwner);
+        const merged = num(obj(node.pullRequests).totalCount);
+        if (name && merged >= a.minMergedPrs) found.set(name, merged);
+      }
+    } catch (e) {
+      a.log(`discovery: ${lang} failed (${(e as Error).message.slice(0, 80)})`);
+    }
+  }
+  const repos = [...found].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).slice(0, a.maxRepos).map(([r]) => r);
+  a.log(`discovered ${found.size} active repos with ≥${a.minMergedPrs} merged PRs; scanning the top ${repos.length}`);
+  return repos;
 }
