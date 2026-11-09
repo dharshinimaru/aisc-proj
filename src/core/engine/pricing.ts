@@ -6,8 +6,16 @@ const PRICES: Record<string, { in: number; out: number }> = {
   [MODELS.sonnet]: { in: 2, out: 10 },
 };
 
-export function costUsd(model: string, inputTokens: number, outputTokens: number): number {
+export interface Usage {
+  inputTokens: number; // uncached input
+  outputTokens: number;
+  cacheReadTokens?: number; // billed at 0.1× input
+  cacheWriteTokens?: number; // billed at 1.25× input (5-minute cache)
+}
+
+export function costUsd(model: string, u: Usage): number {
   const p = PRICES[model];
   if (!p) return 0;
-  return (inputTokens * p.in + outputTokens * p.out) / 1_000_000;
+  const input = u.inputTokens + 0.1 * (u.cacheReadTokens ?? 0) + 1.25 * (u.cacheWriteTokens ?? 0);
+  return (input * p.in + u.outputTokens * p.out) / 1_000_000;
 }

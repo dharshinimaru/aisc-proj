@@ -142,3 +142,21 @@ describe("TokenBucketLimiter", () => {
     expect((await l.take("k")).ok).toBe(true);
   });
 });
+
+describe("why and stored rows never echo caller state/context", () => {
+  it("unique tokens in state and context appear in neither the response nor any stored row", async () => {
+    const { FrontierEngine } = await import("../../src/core/engine/frontier.js");
+    const T = ["TOK_STATE_a1f9c3", "TOK_NESTED_b72e04", "TOK_CTX_c8d115"];
+    const llm = { complete: async () => ({ text: JSON.stringify({ answers: { ok: { yes: 0.6 } }, why: `says ${T[0]} ${T[2]}` }), inputTokens: 10, outputTokens: 5 }) };
+    const h2 = await (await import("./helpers.js")).harness({ engine: new FrontierEngine({ llm }) });
+    await h2.store.upsertGrant({ user: "usr_a", agent: "agt_1", domains: ["coding"] });
+    const r = await h2.req("POST", "/v1/decide", AGENT_KEY, decideBody({ state: { note: T[0], deep: { x: T[1] } }, context: `diary ${T[2]}` }));
+    expect(r.status).toBe(200);
+    expect(r.body.why).toBe("Based on your past decisions in coding.");
+    await h2.req("POST", "/v1/report_outcome", AGENT_KEY, { decision_id: r.body.decision_id, outcome: "accepted", signal: "explicit" });
+    const tables = ["decisions", "outcomes", "audit_log", "user_state", "lesson_candidates", "calibration"];
+    const dump = JSON.stringify(r.body) + JSON.stringify(await Promise.all(tables.map((t) => h2.db.query(`SELECT * FROM ${t}`))));
+    for (const t of T) expect(dump, t).not.toContain(t);
+    await h2.db.close();
+  });
+});
