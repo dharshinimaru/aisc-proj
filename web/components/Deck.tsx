@@ -10,6 +10,8 @@ const THRESHOLD = 100;
 export function Deck({ asks, actedToday, answer }: { asks: MeAsk[]; actedToday: number; answer: AnswerFn }) {
   const [queue, setQueue] = useState(asks);
   const [handled, setHandled] = useState(0);
+  // Swipes still being saved. Server actions run one at a time, so fast swipes queue; never claim "done" before they land.
+  const [pending, setPending] = useState(0);
   const [picking, setPicking] = useState(false);
   const [otherOpen, setOtherOpen] = useState(false);
   const [note, setNote] = useState("");
@@ -26,7 +28,9 @@ export function Deck({ asks, actedToday, answer }: { asks: MeAsk[]; actedToday: 
       setPicking(false); setOtherOpen(false); setNote(""); setError(null);
       setDrag({ x: 0, y: 0, active: false });
       setHandled((n) => n + 1);
+      setPending((n) => n + 1);
       const res = await answer(item.decision_id, swipe, chip, text).catch(() => ({ ok: false, error: "Couldn't reach the server." }));
+      setPending((n) => n - 1);
       if (!res.ok) {
         setQueue((q) => [item, ...q]); // put it back so nothing is silently lost
         setHandled((n) => n - 1);
@@ -35,6 +39,13 @@ export function Deck({ asks, actedToday, answer }: { asks: MeAsk[]; actedToday: 
     },
     [current, answer],
   );
+
+  useEffect(() => {
+    if (pending === 0) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [pending]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -61,6 +72,15 @@ export function Deck({ asks, actedToday, answer }: { asks: MeAsk[]; actedToday: 
   function pickChip(chip: Chip) {
     if (chip === "other") setOtherOpen(true);
     else void submit("not_like_that", chip);
+  }
+
+  if (!current && pending > 0) {
+    return (
+      <section aria-live="polite">
+        <h1>Saving…</h1>
+        <p className="muted">Don't close this tab yet.</p>
+      </section>
+    );
   }
 
   if (!current) {
