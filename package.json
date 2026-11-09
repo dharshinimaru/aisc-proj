@@ -34,7 +34,6 @@
     "pipeline:weekly": "tsx src/pipeline/weekly.ts"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.5.15",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.0.0",
     "tsx": "^4.19.0",
