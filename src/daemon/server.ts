@@ -17,6 +17,7 @@ import { format as formatCursor } from "./format/cursor.js";
 import { acquirePidfile, removePidfile } from "./lifecycle.js";
 import { escalate, type Notifier } from "./escalate.js";
 import { buildReinjectContext } from "./contextKeeper.js";
+import { loadDogfood, type Dogfood } from "./dogfood.js";
 import {
   DEFAULT_TIMEOUTS,
   loadEngine,
@@ -45,6 +46,8 @@ export interface StartServerOptions {
   log?: (msg: string) => void;
   /** Escalation notifier (tests). Defaults to osascript + optional Slack webhook. */
   notifier?: Notifier;
+  /** Dogfood client: shadow decide + outcome reports to the Personify API. Omit to disable. */
+  dogfood?: Dogfood | null;
 }
 
 /** What handleEvent needs besides the request and store. */
@@ -53,6 +56,8 @@ export interface HandleDeps {
   timeouts?: EngineTimeouts;
   log?: (msg: string) => void;
   notifier?: Notifier;
+  /** Fire-and-forget API dogfooding. Never awaited, never throws. */
+  dogfood?: Dogfood | null;
 }
 
 class BodyTooLargeError extends Error {}
@@ -162,6 +167,11 @@ export async function handleEvent(
     } catch {
       // storage failure must not affect the response
     }
+    try {
+      deps.dogfood?.observe(event, req.payload, req.nativeEvent); // sync, detached, fail-open
+    } catch {
+      // dogfooding must never affect the hook
+    }
     const p = req.payload as Record<string, unknown> | null;
     const stopHookActive = p?.stop_hook_active === true;
     return formatClaudeCode(req.nativeEvent, await decide(event, req, deps, store), { stopHookActive });
@@ -183,7 +193,7 @@ export function startServer(opts: StartServerOptions = {}): Server {
 
   const log = opts.log ?? (() => undefined);
   const engine: EngineHandle | Promise<EngineHandle> = opts.engine ?? loadEngine(store);
-  const deps: HandleDeps = { engine, timeouts: opts.timeouts, log, notifier: opts.notifier };
+  const deps: HandleDeps = { engine, timeouts: opts.timeouts, log, notifier: opts.notifier, dogfood: opts.dogfood };
 
   const server = createServer(async (req, res) => {
     try {
@@ -247,7 +257,7 @@ if (isEntry) {
     stamp(`not starting: ${(e as Error).message}`);
     process.exit(1);
   }
-  const server = startServer({ port, log: stamp });
+  const server = startServer({ port, log: stamp, dogfood: loadDogfood({ log: stamp }) });
   server.on("listening", () => stamp(`listening on 127.0.0.1:${port} pid=${process.pid}`));
   server.on("error", (e) => {
     stamp(`server error: ${(e as Error).message}`);
