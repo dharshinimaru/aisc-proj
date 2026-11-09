@@ -33,7 +33,12 @@ export function toEvents(prs: PrRecord[]): ReviewEvent[] {
 }
 
 /** Chronological (ts, then repo/number for stable ties) history per reviewer with ≥ minReviews events. */
-export function reviewerHistories(events: ReviewEvent[], minReviews: number): Map<string, ReviewEvent[]> {
+export function reviewerHistories(
+  events: ReviewEvent[],
+  minReviews: number,
+  /** Reviewers who (almost) never request changes make calibration degenerate; require some minority-class labels. */
+  minChangesRequested = 0,
+): Map<string, ReviewEvent[]> {
   const by = new Map<string, ReviewEvent[]>();
   for (const e of events) {
     const l = by.get(e.reviewer);
@@ -43,6 +48,7 @@ export function reviewerHistories(events: ReviewEvent[], minReviews: number): Ma
   const out = new Map<string, ReviewEvent[]>();
   for (const [r, list] of [...by].sort(([a], [b]) => a.localeCompare(b))) {
     if (list.length < minReviews) continue;
+    if (list.filter((e) => e.label === "changes_requested").length < minChangesRequested) continue;
     list.sort(
       (a, b) =>
         a.ts.localeCompare(b.ts) || a.pr.repo.localeCompare(b.pr.repo) || a.pr.number - b.pr.number,
@@ -52,6 +58,6 @@ export function reviewerHistories(events: ReviewEvent[], minReviews: number): Ma
   return out;
 }
 
-export function countQualifying(dir: string, minReviews: number): number {
-  return reviewerHistories(toEvents(loadPrRecords(dir)), minReviews).size;
+export function countQualifying(dir: string, minReviews: number, minChangesRequested = 0): number {
+  return reviewerHistories(toEvents(loadPrRecords(dir)), minReviews, minChangesRequested).size;
 }

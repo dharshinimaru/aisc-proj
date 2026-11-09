@@ -96,7 +96,7 @@ describe("collect", () => {
   it("discovers repos, pages through PRs, and writes cache + state", async () => {
     const dir = tmp();
     const { gh, calls } = fakeGh(pages);
-    const res = await collect({ dir, gh, sleep: async () => {}, minReviews: 4, targetReviewers: 1 });
+    const res = await collect({ dir, gh, sleep: async () => {}, minReviews: 4, minChangesRequested: 0, targetReviewers: 1 });
     expect(calls).toHaveLength(2);
     expect(res).toMatchObject({ repos: 1, prs: 4, qualifyingReviewers: 1 });
     const events = toEvents(loadPrRecords(dir));
@@ -137,7 +137,7 @@ describe("collect", () => {
   it("stops early once enough reviewers qualify", async () => {
     const dir = tmp();
     const { gh, calls } = fakeGh({ "o/a": pages["o/r"]!, "o/b": pages["o/r"]! });
-    const res = await collect({ dir, gh, sleep: async () => {}, minReviews: 4, targetReviewers: 1 });
+    const res = await collect({ dir, gh, sleep: async () => {}, minReviews: 4, minChangesRequested: 0, targetReviewers: 1 });
     expect(res.stoppedEarly).toBe(true);
     expect(new Set(calls.map((c) => c.name))).toEqual(new Set(["a"]));
   });
@@ -146,5 +146,22 @@ describe("collect", () => {
     const { gh, calls } = fakeGh(pages);
     await collect({ dir: tmp(), gh, sleep: async () => {}, maxPrsPerRepo: 2, pageSize: 2, minReviews: 99 });
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("minChangesRequested", () => {
+  it("excludes all-approve reviewers from histories and from the early-stop count", () => {
+    const mk = (who: string, label: "approved" | "changes_requested", i: number) => ({
+      reviewer: who,
+      ts: `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00Z`,
+      label,
+      pr: { repo: "o/r", number: i, title: "t", summary: "", additions: 1, deletions: 1, changedFiles: 1, authorAssociation: "NONE", labels: [] },
+    });
+    const events = [
+      ...Array.from({ length: 6 }, (_, i) => mk("always-approves", "approved", i)),
+      ...Array.from({ length: 6 }, (_, i) => mk("mixed", i < 2 ? "changes_requested" : "approved", i)),
+    ];
+    expect([...reviewerHistories(events, 5).keys()]).toEqual(["always-approves", "mixed"]);
+    expect([...reviewerHistories(events, 5, 2).keys()]).toEqual(["mixed"]);
   });
 });

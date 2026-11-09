@@ -91,7 +91,7 @@ describe("report rendering and end-to-end run on fixture data", () => {
       dir,
       llm,
       maxCostUsd: 10,
-      minReviews: 60,
+      minReviews: 60, minChangesRequested: 0,
       config: { levels: [0, 10, 30], testSize: 10, contextCap: 40, concurrency: 4 },
       now: () => new Date("2026-11-08T00:00:00Z"),
     });
@@ -111,7 +111,7 @@ describe("report rendering and end-to-end run on fixture data", () => {
     expect(md).toBe(renderMarkdown(report));
 
     // second run is served from the on-disk cache: zero fresh spend, same numbers
-    const again = await runGithubBench({ dir, llm, maxCostUsd: 0, minReviews: 60, config: { levels: [0, 10, 30], testSize: 10, contextCap: 40, concurrency: 4 }, now: () => new Date("2026-11-08T00:00:00Z") });
+    const again = await runGithubBench({ dir, llm, maxCostUsd: 0, minReviews: 60, minChangesRequested: 0, config: { levels: [0, 10, 30], testSize: 10, contextCap: 40, concurrency: 4 }, now: () => new Date("2026-11-08T00:00:00Z") });
     expect(again.spendUsd).toBe(0);
     expect(again.truncated).toBe(false);
     // everything but wall-clock calibration latency is reproducible
@@ -122,7 +122,7 @@ describe("report rendering and end-to-end run on fixture data", () => {
   it("reports a truncated run when the budget is exhausted", async () => {
     const dir = fixtureDir();
     const { llm } = mockLlm();
-    const report = await runGithubBench({ dir, llm, maxCostUsd: 0.002, minReviews: 60, config: { levels: [0, 10], testSize: 10, contextCap: 40, concurrency: 2 } });
+    const report = await runGithubBench({ dir, llm, maxCostUsd: 0.002, minReviews: 60, minChangesRequested: 0, config: { levels: [0, 10], testSize: 10, contextCap: 40, concurrency: 2 } });
     expect(report.truncated).toBe(true);
     expect(renderMarkdown(report)).toContain("Truncated");
   });

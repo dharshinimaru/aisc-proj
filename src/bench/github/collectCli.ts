@@ -10,6 +10,7 @@ const result = await collect({
   repos: arg("repos")?.split(",").map((s) => s.trim()).filter(Boolean),
   targetReviewers: arg("target") ? Number(arg("target")) : undefined,
   minReviews: arg("min-reviews") ? Number(arg("min-reviews")) : undefined,
+  minChangesRequested: arg("min-cr") ? Number(arg("min-cr")) : undefined,
   maxPrsPerRepo: arg("max-prs-per-repo") ? Number(arg("max-prs-per-repo")) : undefined,
   maxRepos: arg("max-repos") ? Number(arg("max-repos")) : undefined,
   log: (m) => console.error(m),

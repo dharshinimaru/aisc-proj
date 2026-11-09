@@ -46,6 +46,8 @@ export interface CollectOptions {
   targetReviewers?: number; // stop once this many reviewers qualify
   /** 200 past outcomes + a test window, so the n=200 learning-curve point is populated. */
   minReviews?: number;
+  /** A qualifying reviewer also needs this many CHANGES_REQUESTED, else their labels are all one class. */
+  minChangesRequested?: number;
   maxPrsPerRepo?: number;
   maxRepos?: number;
   pageSize?: number;
@@ -153,6 +155,7 @@ export async function collect(opts: CollectOptions): Promise<CollectResult> {
   const log = opts.log ?? (() => {});
   const target = opts.targetReviewers ?? 50;
   const minReviews = opts.minReviews ?? 230;
+  const minCr = opts.minChangesRequested ?? 10;
   const maxPrs = opts.maxPrsPerRepo ?? 1500;
   const pageSize = opts.pageSize ?? 50;
   const reserve = opts.reserve ?? 100;
@@ -231,8 +234,8 @@ export async function collect(opts: CollectOptions): Promise<CollectResult> {
       log(`${repo}: giving up for now (${prog.error})`);
     }
     saveState(opts.dir, state);
-    const q = countQualifying(opts.dir, minReviews);
-    log(`${repo}: ${prog.prs} PRs; ${q} reviewers with ≥${minReviews} reviews`);
+    const q = countQualifying(opts.dir, minReviews, minCr);
+    log(`${repo}: ${prog.prs} PRs; ${q} reviewers with ≥${minReviews} reviews (≥${minCr} changes-requested)`);
     if (q >= target) {
       stoppedEarly = true;
       break;
@@ -242,7 +245,7 @@ export async function collect(opts: CollectOptions): Promise<CollectResult> {
   return {
     repos: Object.values(state.progress).filter((p) => p.done).length,
     prs: Object.values(state.progress).reduce((s, p) => s + p.prs, 0),
-    qualifyingReviewers: countQualifying(opts.dir, minReviews),
+    qualifyingReviewers: countQualifying(opts.dir, minReviews, minCr),
     stoppedEarly,
   };
 }

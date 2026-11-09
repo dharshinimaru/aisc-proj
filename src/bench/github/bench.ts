@@ -12,11 +12,13 @@ export interface BenchOptions {
   config?: Partial<RunConfig>;
   /** Reviewers need at least this many decisive reviews to be eligible. */
   minReviews?: number;
+  /** Eligible reviewers need this many CHANGES_REQUESTED labels (default 10). */
+  minChangesRequested?: number;
   log?: (m: string) => void;
   now?: () => Date;
 }
 
-export const NOTES = (c: RunConfig, minReviews: number): string[] => [
+export const NOTES = (c: RunConfig, minReviews: number, minCr: number): string[] => [
   "**Jev is not included**: the spec's other baseline needs Jev API access, which we don't have. Add it as a fourth predictor on the same test points if access arrives.",
   `Label: the reviewer's *first* decisive review (APPROVED vs CHANGES_REQUESTED) of each PR; comments, dismissals, bots and self-reviews excluded. PR features are read from the PR as it stands at collection time (size may have grown after the review).`,
   `Split: per reviewer, the last ${c.testSize} reviews are the test window (identical for every predictor and every n); a learning-curve point n gives each predictor the n reviews immediately before the window. Chronological only; no shuffling.`,
@@ -25,16 +27,17 @@ export const NOTES = (c: RunConfig, minReviews: number): string[] => [
   "(d) = (a)'s prompt + verified lessons (support ≥ 3, contradictions ≤ ⅓ of support, precision ≥ 0.10 above the reviewer's base rate; mined only from the n past reviews) → raw score → HierarchicalCalibrator. The pooled prior is fit on the *other* reviewers' windows (leave-one-reviewer-out); the user correction on this reviewer's n-window, scored prequentially. At n=0 (d) is the pooled prior alone. (d′) shows the engine+state without calibration to separate the two effects.",
   "Per-reviewer ECE uses 10 equal-width bins on a small test window, so it is noisy and biased upward in absolute terms; the gate therefore compares paired differences across reviewers with a bootstrap CI rather than reading absolute ECE.",
   "Cost and latency per decision cover the LLM call at test time (+ calibration, negligible). Calibration warm-up calls over the n-window are billed to total spend but not to per-decision cost. Cached responses report their original tokens/latency; only fresh calls count toward spend.",
-  `Reviewers must have ≥ ${minReviews} decisive reviews; those with fewer than n + ${c.testSize} reviews simply don't appear at level n (reviewer counts are shown per level).`,
+  `Reviewers must have ≥ ${minReviews} decisive reviews and ≥ ${minCr} CHANGES_REQUESTED (an all-approve reviewer cannot be calibrated or scored meaningfully; e.g. microsoft/vscode reviewers have none); those with fewer than n + ${c.testSize} reviews simply don't appear at level n (reviewer counts are shown per level).`,
   "Budget overshoot is bounded by `concurrency` in-flight calls.",
 ];
 
 export async function runGithubBench(opts: BenchOptions): Promise<Report> {
   const config: RunConfig = { ...DEFAULT_CONFIG, ...opts.config };
   const minReviews = opts.minReviews ?? 230;
+  const minCr = opts.minChangesRequested ?? 10;
   const log = opts.log ?? (() => {});
   const events = toEvents(loadPrRecords(opts.dir));
-  const histories = reviewerHistories(events, minReviews);
+  const histories = reviewerHistories(events, minReviews, minCr);
   const llm = meteredLlm(opts.llm, { maxCostUsd: opts.maxCostUsd, cachePath: join(opts.dir, "llm-cache.jsonl") });
 
   const pass1 = await collectPredictions({ histories, allEvents: events, llm, config, log });
@@ -52,7 +55,7 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
     levels,
     gate: gate(levels),
     perReviewer,
-    notes: NOTES(config, minReviews),
+    notes: NOTES(config, minReviews, minCr),
   };
   writeReport(opts.dir, report);
   return report;
