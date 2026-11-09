@@ -1,0 +1,9 @@
+{
+  "functions": {
+    "api/index.ts": { "maxDuration": 30, "includeFiles": "db/schema.sql" }
+  },
+  "rewrites": [
+    { "source": "/v1/:path*", "destination": "/api" },
+    { "source": "/healthz", "destination": "/api" }
+  ]
+}

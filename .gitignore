@@ -9,3 +9,5 @@ dist/
 .DS_Store
 coverage/
 .claude/settings.local.json
+
+.personify/

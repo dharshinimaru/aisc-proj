@@ -25,7 +25,10 @@
     "audit:rejects": "tsx src/engine/auditRejects.ts",
     "ceiling": "tsx src/engine/ceilingCli.ts",
     "clean:rules": "tsx src/engine/ruleCleanupCli.ts",
-    "seed:verification": "tsx src/engine/verificationRulesCli.ts"
+    "seed:verification": "tsx src/engine/verificationRulesCli.ts",
+    "dev:api": "tsx src/api/server.ts",
+    "db:migrate": "tsx src/api/dbMigrateCli.ts",
+    "keys": "tsx src/api/keysCli.ts"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
