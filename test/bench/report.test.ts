@@ -122,6 +122,15 @@ describe("report rendering and end-to-end run on fixture data", () => {
     expect(strip(again)).toEqual(strip(report));
   });
 
+  it("labels an interim report with a banner at the top", async () => {
+    const dir = fixtureDir();
+    const { llm } = mockLlm();
+    const report = await runGithubBench({ dir, llm, maxCostUsd: 10, minReviews: 60, minMinority: 0, interim: "Extended checkpoints still running.", config: { levels: [0, 10], extended: [], testSize: 10, contextCap: 40, concurrency: 4 } });
+    expect(report.interim).toBe("Extended checkpoints still running.");
+    expect(readFileSync(join(dir, "report.md"), "utf8").split("\n").slice(0, 4).join("\n")).toContain("INTERIM REPORT");
+    expect(report.extendedLevels).toEqual([]);
+  });
+
   it("reports a truncated run when the budget is exhausted", async () => {
     const dir = fixtureDir();
     const { llm } = mockLlm();

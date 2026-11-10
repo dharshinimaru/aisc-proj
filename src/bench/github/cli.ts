@@ -18,7 +18,7 @@ const numFlag = (name: string): number | undefined => {
 const USAGE =
   "usage: npm run bench:github -- --max-cost <usd> [--dry-run] [--dir data/bench] [--model claude-haiku-5-5] [--reviewers N]\n" +
   "  [--test-size 25] [--context-cap 100] [--concurrency 8] [--min-reviews 230] [--min-minority 10]\n" +
-  "  [--load-cap N] [--levels 0,10,25,50] [--extended 100:100:10,200:230:10 | none]   (extended = n:minReviews:minMinority)";
+  "  [--load-cap N] [--interim "why"] [--levels 0,10,25,50] [--extended 100:100:10,200:230:10 | none]   (extended = n:minReviews:minMinority)";
 
 const parseExtended = (v: string | undefined): ExtendedLevel[] | undefined => {
   if (v === undefined) return undefined;
@@ -34,6 +34,7 @@ const dir = flag("dir") ?? "data/bench";
 const levels = flag("levels")?.split(",").map(Number);
 const extended = parseExtended(flag("extended"));
 const loadCap = numFlag("load-cap");
+const interim = flag("interim");
 const minReviews = numFlag("min-reviews") ?? 230;
 const minMinority = numFlag("min-minority") ?? 10;
 const config = {
@@ -68,6 +69,7 @@ const report = await runGithubBench({
   minReviews,
   minMinority,
   loadCap,
+  interim,
   config,
   log: (m) => console.error(m),
 });

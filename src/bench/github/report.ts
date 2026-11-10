@@ -60,6 +60,8 @@ export interface Gate {
 
 export interface Report {
   generatedAt: string;
+  /** Set on interim reports (e.g. extended checkpoints still running); shown as a banner. */
+  interim?: string;
   config: RunConfig & { maxCostUsd: number };
   collected: {
     reviewersEligible: number;
@@ -190,6 +192,7 @@ function pairedTable(L: string[], levels: LevelReport[]): void {
 export function renderMarkdown(r: Report): string {
   const L: string[] = [];
   L.push("# Personify — GitHub PR review benchmark", "");
+  if (r.interim) L.push(`> **INTERIM REPORT.** ${r.interim}`, "");
   L.push(`Generated ${r.generatedAt}. Model: \`${r.config.model}\` for both (a) and (d). Data: ${r.collected.loadCap ? `first ${r.collected.loadCap} PRs per repo (pinned snapshot)` : "everything cached"}. Reviewers evaluated: ${r.collected.reviewersEvaluated} of ${r.collected.reviewersEligible} eligible (bars over the cached data: (a) ≥230 reviews & ≥10 not-approved: ${r.collected.bars.a}; (b) ≥100 & ≥10: ${r.collected.bars.b}; (c) ≥50 & ≥5: ${r.collected.bars.c}). Spend: ${usd(r.spendUsd)} of ${usd(r.config.maxCostUsd)} (${r.llmCalls.fresh} fresh calls, ${r.llmCalls.cached} cached).`, "");
   if (r.truncated) {
     L.push(r.truncatedExtendedOnly

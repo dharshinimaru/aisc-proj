@@ -18,6 +18,8 @@ export interface BenchOptions {
   minMinority?: number;
   /** Use only the first N unique PRs per repo file (pins a snapshot while collection keeps appending). */
   loadCap?: number;
+  /** Marks the report as interim with this explanation. */
+  interim?: string;
   log?: (m: string) => void;
   now?: () => Date;
 }
@@ -82,6 +84,7 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
   const bar = (r: number, m: number) => reviewerHistories(events, r, m).size;
 
   const report: Report = {
+    ...(opts.interim ? { interim: opts.interim } : {}),
     generatedAt: (opts.now ?? (() => new Date()))().toISOString(),
     config: { ...config, maxCostUsd: opts.maxCostUsd },
     collected: {
