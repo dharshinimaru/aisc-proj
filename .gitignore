@@ -17,3 +17,6 @@ data/bench/
 .vercel
 .env*
 data/bench-oos/
+
+# Pick-a-Pic benchmark cache (embeddings, downloaded metadata/images, venv); PREREG.md and report.md in data/bench2/ ARE tracked
+data/bench2/cache/
