@@ -23,9 +23,25 @@ import type {
   RawScore,
 } from "../../shared/decision.js";
 import { applyKnots, fitIsotonic, type Knot } from "./isotonic.js";
+import { LogisticCalibrator, type PooledMap } from "./logisticCalibrator.js";
 import { brier, ece } from "./metrics.js";
 
 export interface CalibratorOptions {
+  /**
+   * Which pooled map sits under the per-user correction. "logistic" (production) is the pooled logistic map
+   * validated in the GitHub PR benchmark (it beat the isotonic prior at every n); "isotonic" is the original
+   * pooled isotonic prior (default here so the benchmark's (d) predictor is unchanged).
+   */
+  prior?: "isotonic" | "logistic";
+  /** Logistic prior only: refit the pooled map after this many new outcomes (and on refitPriors()). */
+  pooledRefitEvery?: number;
+  /**
+   * Logistic prior only. "when-no-pool" (default, production): apply the per-user correction only while the pool
+   * has no fitted map yet (few users, e.g. founder-only Phase 1); once a pooled map exists it is used as is,
+   * because in the benchmark the per-user layer on top of it did not help (it cost ~0.001-0.002 Brier).
+   * "always": the per-user correction is layered on the pooled map for everyone.
+   */
+  userCorrection?: "when-no-pool" | "always";
   /** Outcomes at which the user's correction gets weight 1/2. Spec: ~20. */
   priorWeight?: number;
   /** Pooled observations needed before a prior replaces the identity map. */
@@ -109,11 +125,32 @@ export class HierarchicalCalibrator implements Calibrator {
   private readonly users = new Map<string, { key: CalibrationKey; slot: UserSlot }>();
   private readonly pools = new Map<string, Pool>();
   private priorGen = 0;
+  private readonly logistic: LogisticCalibrator | null;
+  private readonly pooledRefitEvery: number;
+  private readonly userCorrection: "when-no-pool" | "always";
+  private sinceRefit = 0;
 
   constructor(opts: CalibratorOptions = {}) {
     this.priorWeight = opts.priorWeight ?? 20;
     this.minPooled = opts.minPooled ?? 30;
     this.now = opts.now ?? (() => new Date());
+    this.pooledRefitEvery = opts.pooledRefitEvery ?? 25;
+    this.userCorrection = opts.userCorrection ?? "when-no-pool";
+    // The logistic pool refits on this calibrator's schedule (so user corrections are refit with it), not its own.
+    this.logistic = opts.prior === "logistic" ? new LogisticCalibrator({ autoRefitEvery: 0, minPooled: this.minPooled, now: this.now }) : null;
+  }
+
+  /** The fitted pooled logistic map for a pool, for persistence across cold starts (null for the isotonic prior). */
+  exportPooled(domain: string, questionType: CalibrationKey["question_type"]): PooledMap | null {
+    return this.logistic?.exportPooled(domain, questionType) ?? null;
+  }
+
+  /** Install a previously fitted pooled logistic map (logistic prior only). */
+  importPooled(domain: string, questionType: CalibrationKey["question_type"], map: PooledMap): void {
+    if (!this.logistic) throw new Error("importPooled requires prior: \"logistic\"");
+    this.logistic.importPooled(domain, questionType, map);
+    this.priorGen++;
+    for (const { key, slot } of this.users.values()) this.fitUser(key, slot);
   }
 
   // ── Calibrator interface ────────────────────────────────────────────
@@ -136,10 +173,18 @@ export class HierarchicalCalibrator implements Calibrator {
     const slot = this.slotFor(key);
     slot.obs.push({ raw: p, y, before });
     this.fitUser(key, slot);
-    this.pool(key).points.push({ x: p, y });
+    if (this.logistic) {
+      await this.logistic.observe(key, raw, truth);
+      // The pooled map learns from every outcome, refit in small batches so a refit is cheap.
+      if (this.pooledRefitEvery > 0 && ++this.sinceRefit >= this.pooledRefitEvery) await this.refitPriors();
+    } else {
+      this.pool(key).points.push({ x: p, y });
+    }
   }
 
   async refitPriors(): Promise<void> {
+    this.sinceRefit = 0;
+    if (this.logistic) await this.logistic.refitPriors();
     for (const pool of this.pools.values()) {
       pool.knots = pool.points.length >= this.minPooled ? fitIsotonic(pool.points) : [];
       pool.n = pool.points.length;
@@ -185,7 +230,7 @@ export class HierarchicalCalibrator implements Calibrator {
   // ── Internals ───────────────────────────────────────────────────────
 
   private version(key: CalibrationKey): string {
-    return `hier-v1:p${this.priorGen}:n${this.users.get(userKey(key))?.slot.obs.length ?? 0}`;
+    return `${this.logistic ? "hier-v2" : "hier-v1"}:p${this.priorGen}:n${this.users.get(userKey(key))?.slot.obs.length ?? 0}`;
   }
 
   private toObservation(raw: RawScore, truth: string | number | boolean): { p: number; y: 0 | 1 } {
@@ -215,6 +260,7 @@ export class HierarchicalCalibrator implements Calibrator {
   }
 
   private priorOf(key: CalibrationKey, p: number): number {
+    if (this.logistic) return this.logistic.pooledMap(key, p);
     const pool = this.pools.get(groupKey(key));
     return pool && pool.knots.length > 0 ? applyKnots(pool.knots, p) : p;
   }
@@ -225,6 +271,7 @@ export class HierarchicalCalibrator implements Calibrator {
 
   private calibrateP(key: CalibrationKey, p: number): number {
     const prior = this.priorOf(key, clamp01(p));
+    if (this.logistic && this.userCorrection === "when-no-pool" && this.logistic.exportPooled(key.domain, key.question_type)) return clamp01(prior);
     const slot = this.users.get(userKey(key))?.slot;
     const n = slot?.obs.length ?? 0;
     if (!slot || n === 0) return clamp01(prior);

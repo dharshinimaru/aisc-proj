@@ -33,6 +33,7 @@
     "bench:github": "tsx src/bench/github/cli.ts",
     "bench:stats": "tsx src/bench/github/statsCli.ts",
     "bench:oos": "tsx src/bench/github/oosCli.ts",
+    "bench:verify-calibrator": "tsx src/bench/github/verifyCalibratorCli.ts",
     "pipeline:weekly": "tsx src/pipeline/weekly.ts",
     "bench:decide": "tsx src/api/benchCli.ts"
   },
