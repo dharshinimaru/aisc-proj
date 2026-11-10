@@ -4,14 +4,15 @@ import { join } from "node:path";
 import type { Metrics, ReviewerResult, RunConfig } from "./runner.js";
 import { bootstrapMeanCI, mean } from "./stats.js";
 
-export type PredictorKey = "z" | "c" | "e" | "a" | "f" | "g" | "d0" | "d";
-export const PREDICTOR_ORDER: PredictorKey[] = ["z", "c", "e", "a", "f", "g", "d0", "d"];
+export type PredictorKey = "z" | "c" | "e" | "a" | "f" | "g0" | "g" | "d0" | "d";
+export const PREDICTOR_ORDER: PredictorKey[] = ["z", "c", "e", "a", "f", "g0", "g", "d0", "d"];
 export const PREDICTOR_LABEL: Record<PredictorKey, string> = {
   z: "(z) always-approve (p = 1)",
   c: "(c) per-repo base rate",
   e: "(e) reviewer's own approve rate, last n reviews",
   a: "(a) frontier LLM + history",
   f: "(f) frontier LLM + pooled calibration only",
+  g0: "(g0) logistic, pooled a, b only (intercept forced to 0)",
   g: "(g) hierarchical logistic: pooled a, b + partially pooled per-reviewer intercept",
   d0: "(d′) engine + verified state, uncalibrated",
   d: "(d) Personify: engine + state + pooled prior + per-user calibration",
@@ -40,10 +41,11 @@ export interface PairedVs {
   rightBetterBrier: number;
 }
 
-export type PairKey = "d-a" | "d-e" | "d-f" | "g-f" | "d-g";
+export type PairKey = "d-a" | "d-e" | "d-f" | "g-f" | "g-g0" | "d-g";
 export const PAIRS: { key: PairKey; left: PredictorKey; right: PredictorKey; title: string }[] = [
   { key: "d-f", left: "d", right: "f", title: "(d) vs (f) pooled-only calibration" },
   { key: "g-f", left: "g", right: "f", title: "(g) hierarchical logistic vs (f) pooled-only calibration" },
+  { key: "g-g0", left: "g", right: "g0", title: "(g) vs (g0): the per-reviewer intercept alone" },
   { key: "d-g", left: "d", right: "g", title: "(d) vs (g) hierarchical logistic" },
   { key: "d-e", left: "d", right: "e", title: "(d) vs (e) reviewer's own approve rate" },
   { key: "d-a", left: "d", right: "a", title: "(d) vs (a) raw frontier LLM" },
@@ -154,7 +156,16 @@ function pairedVs(rows: ReviewerResult[], n: number, left: PredictorKey, right: 
   };
 }
 
-export function aggregate(results: ReviewerResult[], levels: number[]): LevelReport[] {
+export interface AggregateOptions {
+  /** Predictors to aggregate (default all). Out-of-sample runs don't compute every predictor. */
+  predictors?: PredictorKey[];
+  /** Pairs to compute (default all). */
+  pairs?: PairKey[];
+}
+
+export function aggregate(results: ReviewerResult[], levels: number[], opts: AggregateOptions = {}): LevelReport[] {
+  const preds = opts.predictors ?? PREDICTOR_ORDER;
+  const pairs = PAIRS.filter((q) => !opts.pairs || opts.pairs.includes(q.key));
   const out: LevelReport[] = [];
   for (const n of levels) {
     const rows = results.filter((r) => r.levels[n]);
@@ -164,8 +175,8 @@ export function aggregate(results: ReviewerResult[], levels: number[]): LevelRep
       n,
       reviewers: rows.length,
       approveRate: mean(rows.map((r) => r.testApprovalRate)),
-      predictors: Object.fromEntries(PREDICTOR_ORDER.map((k) => [k, aggOf(rows.map((r) => at(r)[k]))])) as Record<PredictorKey, Agg>,
-      vs: Object.fromEntries(PAIRS.map((q) => [q.key, pairedVs(rows, n, q.left, q.right)])) as Record<PairKey, PairedVs>,
+      predictors: Object.fromEntries(preds.map((k) => [k, aggOf(rows.map((r) => at(r)[k]))])) as Record<PredictorKey, Agg>,
+      vs: Object.fromEntries(pairs.map((q) => [q.key, pairedVs(rows, n, q.left, q.right)])) as Record<PairKey, PairedVs>,
     });
   }
   return out;
@@ -184,9 +195,9 @@ function olsSlope(xs: number[], ys: number[]): number {
 }
 
 /** Panels of reviewers present at every level of the chain, for (d) vs (f), (g) vs (f) and (d) vs (a). */
-export function panels(results: ReviewerResult[], levelChains: number[][], minReviewers = 10): PanelReport[] {
+export function panels(results: ReviewerResult[], levelChains: number[][], minReviewers = 10, pairKeys: PairKey[] = ["d-f", "g-f", "g-g0", "d-a"]): PanelReport[] {
   const out: PanelReport[] = [];
-  for (const vs of ["d-f", "g-f", "d-a"] as PairKey[]) {
+  for (const vs of pairKeys) {
     const { left, right } = PAIRS.find((q) => q.key === vs)!;
     for (const chain of levelChains) {
       const rows = results.filter((r) => chain.every((n) => r.levels[n]));
@@ -248,16 +259,21 @@ export function gateCalibratedBeatsRaw(levels: LevelReport[], opts = { gateLevel
 export function gatePersonalBeatsPooled(
   all: LevelReport[],
   pans: PanelReport[],
-  opts: { levels: number[]; minReviewers: number; pair: "d-f" | "g-f" } = { levels: PERSONAL_LEVELS, minReviewers: PERSONAL_MIN_REVIEWERS, pair: "d-f" },
+  opts: { levels: number[]; minReviewers: number; pair: "d-f" | "g-f" | "g-g0"; confirmatory?: boolean } = { levels: PERSONAL_LEVELS, minReviewers: PERSONAL_MIN_REVIEWERS, pair: "d-f" },
 ): Gate {
   const pair = opts.pair ?? "d-f";
   const model = pair === "d-f" ? "d" : "g";
-  const name = pair === "d-f" ? "Personal beats pooled" : "Personal beats pooled, with (g) (exploratory)";
+  const base = pair === "g-g0" ? "g0" : "f";
+  const tag = opts.confirmatory ? "confirmatory" : "exploratory";
+  const name =
+    pair === "d-f" ? "Personal beats pooled" : pair === "g-f" ? `Personal beats pooled, with (g) (${tag})` : `Personal intercept beats pooled logistic, (g) vs (g0) (${tag})`;
   const question =
     pair === "d-f"
       ? "Personal beats pooled: does per-user learning (d) beat pooled-only calibration (f), and does the gap widen with n?"
-      : "Personal beats pooled, with (g): does the hierarchical logistic (g) beat pooled-only calibration (f), and does the gap widen with n? (g was added after (d)'s result was known: exploratory.)";
-  const rule = `Beats: at each n ∈ {${opts.levels.join(", ")}} with ≥ ${opts.minReviewers} reviewers, mean ΔBrier(${model} − f) < 0 with 95% CI upper bound < 0. Widens: on the largest balanced panel with ≥ ${opts.minReviewers} reviewers, the mean per-reviewer slope of ΔBrier on log2(n) (levels ≥ 10) is < 0 with CI upper bound < 0. PASS = both; FAIL = no evaluated level shows (${model}) better than (f); else INCONCLUSIVE.`;
+      : pair === "g-f"
+        ? `Personal beats pooled, with (g): does the hierarchical logistic (g) beat pooled-only calibration (f), and does the gap widen with n? ${opts.confirmatory ? "(g)'s design was frozen before this test." : "(g was added after (d)'s result was known: exploratory.)"}`
+        : "Does the per-reviewer intercept itself help: (g) vs (g0), the same logistic map with the intercept forced to 0, and does the gap widen with n?";
+  const rule = `Beats: at each n ∈ {${opts.levels.join(", ")}} with ≥ ${opts.minReviewers} reviewers, mean ΔBrier(${model} − ${base}) < 0 with 95% CI upper bound < 0. Widens: on the largest balanced panel with ≥ ${opts.minReviewers} reviewers, the mean per-reviewer slope of ΔBrier on log2(n) (levels ≥ 10) is < 0 with CI upper bound < 0. PASS = both; FAIL = no evaluated level shows (${model}) better than (${base}); else INCONCLUSIVE.`;
   const gl: GateLevel[] = [];
   for (const n of opts.levels) {
     const l = all.find((x) => x.n === n);
@@ -275,7 +291,7 @@ export function gatePersonalBeatsPooled(
   if (panel) {
     widens = panel.slope.hi < 0;
     clauses.push(
-      `widens: ${widens ? "yes" : "not shown"} — balanced panel of ${panel.reviewers} reviewers over n = ${panel.levels.join("/")}: ΔBrier(${model} − f) by n ${panel.byLevel.map((b) => `${b.n}: ${f4(b.brier.mean)}`).join(", ")}; slope per doubling of n ${f4(panel.slope.mean)} [${f4(panel.slope.lo)}, ${f4(panel.slope.hi)}]`,
+      `widens: ${widens ? "yes" : "not shown"} — balanced panel of ${panel.reviewers} reviewers over n = ${panel.levels.join("/")}: ΔBrier(${model} − ${base}) by n ${panel.byLevel.map((b) => `${b.n}: ${f4(b.brier.mean)}`).join(", ")}; slope per doubling of n ${f4(panel.slope.mean)} [${f4(panel.slope.lo)}, ${f4(panel.slope.hi)}]`,
     );
   } else clauses.push("widens: no balanced panel with enough reviewers");
   const evaluated = gl.filter((g) => g.status !== "underpowered");

@@ -22,7 +22,7 @@ function panelResults(count: number, levels: number[], gap: (n: number) => numbe
     const lv: ReviewerResult["levels"] = {};
     for (const n of levels) {
       const base = 0.15;
-      lv[n] = { z: m(0.3), c: m(0.14), e: m(0.14), a: m(base - aGap(n) + gap(n) * 0), f: m(base), g: m(base + gGap(n) + jitter), d0: m(base), d: m(base + gap(n) + jitter) };
+      lv[n] = { z: m(0.3), c: m(0.14), e: m(0.14), a: m(base - aGap(n) + gap(n) * 0), f: m(base), g0: m(base), g: m(base + gGap(n) + jitter), d0: m(base), d: m(base + gap(n) + jitter) };
     }
     return { reviewer: `r${i}`, testSize: 25, testApprovalRate: 0.8, levels: lv };
   });
@@ -57,7 +57,7 @@ describe("verdict 1: calibrated beats raw ((d) vs (a), Brier primary)", () => {
   it("INCONCLUSIVE when the CI straddles zero", () => {
     const noisy = Array.from({ length: 60 }, (_, i) => {
       const d = i % 2 ? 0.16 : 0.138; // mean slightly < 0 vs base .15, wide spread
-      return { reviewer: `r${i}`, testSize: 25, testApprovalRate: 0.8, levels: { 25: { z: m(0.3), c: m(0.14), e: m(0.14), a: m(0.15), f: m(0.15), g: m(0.15), d0: m(0.15), d: m(d) } } };
+      return { reviewer: `r${i}`, testSize: 25, testApprovalRate: 0.8, levels: { 25: { z: m(0.3), c: m(0.14), e: m(0.14), a: m(0.15), f: m(0.15), g0: m(0.15), g: m(0.15), d0: m(0.15), d: m(d) } } };
     });
     expect(gateCalibratedBeatsRaw(aggregate(noisy, [25]), { gateLevels: [25], minReviewers: 50 }).verdict).toBe("INCONCLUSIVE");
   });

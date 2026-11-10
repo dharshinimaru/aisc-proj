@@ -98,7 +98,7 @@ export interface ReviewerResult {
   testSize: number;
   testApprovalRate: number;
   /** keyed by n */
-  levels: Record<number, { z: Metrics; c: Metrics; e: Metrics; a: Metrics; f: Metrics; g: Metrics; d0: Metrics; d: Metrics }>;
+  levels: Record<number, { z: Metrics; c: Metrics; e: Metrics; a: Metrics; f: Metrics; g: Metrics; g0: Metrics; d0: Metrics; d: Metrics }>;
 }
 
 /** The always-approve baseline: P(approve) = 1 on every test point, no model, no cost. */
@@ -151,6 +151,27 @@ async function computeLevel(
     y: (e.label === "approved" ? 1 : 0) as 0 | 1,
   }));
   return { a, d, window };
+}
+
+/**
+ * Frontier-only level (no Personify prompt): (a)'s test scores plus the prequential (a)-style window scores.
+ * This is all (f), (g) and (g0) need; it makes no engine+state calls.
+ */
+export async function computeFrontierLevel(
+  opts: Opts,
+  concurrency: number,
+  reviewer: string,
+  hist: ReviewEvent[],
+  test: ReviewEvent[],
+  n: number,
+): Promise<{ a: Prediction[]; window: { pa: number; y: 0 | 1 }[] }> {
+  const past = n === 0 ? [] : hist.slice(hist.length - n);
+  const a = await mapPool(test, concurrency, (e) => predictFrontier(opts, past, e.pr, reviewer));
+  const window = await mapPool(past, concurrency, async (e, j) => ({
+    pa: (await predictFrontier(opts, past.slice(0, j), e.pr, reviewer)).p,
+    y: (e.label === "approved" ? 1 : 0) as 0 | 1,
+  }));
+  return { a, window };
 }
 
 export interface PlanRow {
@@ -319,6 +340,8 @@ export async function evaluate(
       }
       const u = reviewerIntercept(fitG, lv.window.map((w) => logit(w.pa)), lv.window.map((w) => w.y));
       const hier: Prediction[] = lv.a.map((raw) => ({ ...raw, p: predictLogistic(fitG, u, raw.p) }));
+      // (g0): the same logistic with the reviewer intercept forced to 0, i.e. the pooled map alone. (g) − (g0) isolates the personal part.
+      const hier0: Prediction[] = lv.a.map((raw) => ({ ...raw, p: predictLogistic(fitG, 0, raw.p) }));
       // (e): the reviewer's own Laplace-smoothed approve rate over the same n past reviews (0.5 when n = 0).
       const ownRate = (lv.window.reduce((s, w) => s + w.y, 0) + 1) / (lv.window.length + 2);
       const own: Prediction[] = r.y.map(() => ({ p: ownRate, costUsd: 0, latencyMs: 0, parsed: true }));
@@ -329,6 +352,7 @@ export async function evaluate(
         a: metricsFor(lv.a, r.y),
         f: metricsFor(pooledOnly, r.y),
         g: metricsFor(hier, r.y),
+        g0: metricsFor(hier0, r.y),
         d0: metricsFor(lv.d, r.y),
         d: metricsFor(calibrated, r.y, calMs),
       };
