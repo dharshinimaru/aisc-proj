@@ -90,4 +90,14 @@ describe("resume safety", () => {
     expect(loadPrRecords(dir)).toHaveLength(1);
     expect(loadEvents(dir)).toHaveLength(1);
   });
+  it("loadCap keeps the first N unique PRs of each file (a snapshot that survives later deepening)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cap-"));
+    mkdirSync(join(dir, "prs"));
+    const mk = (n: number) => JSON.stringify({ repo: "o/r", number: n, title: "t", summary: "", additions: 1, deletions: 1, changedFiles: 1, authorAssociation: "NONE", labels: [], createdAt: t(0), commitDates: [], reviews: [rv("APPROVED", 1)] });
+    // 3 original PRs, one re-appended page duplicate, then 2 "deepened" older PRs
+    writeFileSync(join(dir, "prs", "o__r.jsonl"), [mk(9), mk(8), mk(7), mk(7), mk(6), mk(5)].join("\n") + "\n");
+    expect(loadPrRecords(dir, 3).map((p) => p.number)).toEqual([9, 8, 7]);
+    expect(loadEvents(dir, undefined, 3)).toHaveLength(3);
+    expect(loadPrRecords(dir).map((p) => p.number)).toEqual([9, 8, 7, 6, 5]);
+  });
 });

@@ -14,7 +14,11 @@ function parseLine(line: string): PrRecord | null {
   }
 }
 
-export function loadPrRecords(dir: string): PrRecord[] {
+/**
+ * perRepoCap: use only the first N unique PRs of each repo file. Collection appends newest PRs first and
+ * deepening appends older ones after them, so a cap pins a reproducible snapshot while the cache keeps growing.
+ */
+export function loadPrRecords(dir: string, perRepoCap = Infinity): PrRecord[] {
   const pd = join(dir, "prs");
   if (!existsSync(pd)) return [];
   const out: PrRecord[] = [];
@@ -24,6 +28,7 @@ export function loadPrRecords(dir: string): PrRecord[] {
     for (const line of readFileSync(join(pd, f), "utf8").split("\n")) {
       const rec = parseLine(line);
       if (!rec || seen.has(rec.number)) continue;
+      if (seen.size >= perRepoCap) break;
       seen.add(rec.number);
       out.push(rec);
     }
@@ -92,7 +97,7 @@ export function reviewerHistories(
 }
 
 /** Stream every cached repo file into labelled events without holding all PR records in memory. */
-export function loadEvents(dir: string, stats?: LabelStats): ReviewEvent[] {
+export function loadEvents(dir: string, stats?: LabelStats, perRepoCap = Infinity): ReviewEvent[] {
   const pd = join(dir, "prs");
   if (!existsSync(pd)) return [];
   const events: ReviewEvent[] = [];
@@ -103,6 +108,7 @@ export function loadEvents(dir: string, stats?: LabelStats): ReviewEvent[] {
     for (const line of readFileSync(join(pd, f), "utf8").split("\n")) {
       const rec = parseLine(line);
       if (!rec || seen.has(rec.number)) continue;
+      if (seen.size >= perRepoCap) break;
       seen.add(rec.number);
       events.push(...toEvents([rec], stats));
     }

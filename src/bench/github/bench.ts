@@ -16,6 +16,8 @@ export interface BenchOptions {
   minReviews?: number;
   /** Eligible reviewers need this many not_approved labels (default 10). */
   minMinority?: number;
+  /** Use only the first N unique PRs per repo file (pins a snapshot while collection keeps appending). */
+  loadCap?: number;
   log?: (m: string) => void;
   now?: () => Date;
 }
@@ -67,7 +69,7 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
   const minReviews = opts.minReviews ?? 230;
   const minMinority = opts.minMinority ?? 10;
   const log = opts.log ?? (() => {});
-  const events = loadEvents(opts.dir);
+  const events = loadEvents(opts.dir, undefined, opts.loadCap);
   const histories = reviewerHistories(events, minReviews, minMinority);
   const llm = meteredLlm(opts.llm, { maxCostUsd: opts.maxCostUsd, cachePath: join(opts.dir, "llm-cache.jsonl") });
 
@@ -87,6 +89,7 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
       reviewersEvaluated: perReviewer.length,
       reviewsTotal: events.length,
       bars: { a: bar(230, 10), b: bar(100, 10), c: bar(50, 5) },
+      loadCap: opts.loadCap ?? null,
     },
     spendUsd: llm.spent,
     llmCalls: { ...llm.calls },
@@ -104,8 +107,8 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
 }
 
 /** Dry run: what would run and what it would roughly cost. No LLM, no API key. */
-export function planFromDir(dir: string, minReviews: number, minMinority: number, partial?: Partial<RunConfig>): BenchPlan & { reviewers: number } {
+export function planFromDir(dir: string, minReviews: number, minMinority: number, partial?: Partial<RunConfig>, loadCap?: number): BenchPlan & { reviewers: number } {
   const config: RunConfig = { ...DEFAULT_CONFIG, ...partial };
-  const histories = reviewerHistories(loadEvents(dir), minReviews, minMinority);
+  const histories = reviewerHistories(loadEvents(dir, undefined, loadCap), minReviews, minMinority);
   return { ...planBench(histories, config), reviewers: histories.size };
 }

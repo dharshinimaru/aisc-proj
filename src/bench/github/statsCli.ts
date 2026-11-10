@@ -12,8 +12,9 @@ const dir = flag("dir") ?? "data/bench";
 const minReviews = Number(flag("min-reviews") ?? 230);
 const minMinority = Number(flag("min-minority") ?? 10);
 
+const loadCap = flag("load-cap") ? Number(flag("load-cap")) : undefined;
 const stats = newLabelStats();
-const events = loadEvents(dir, stats);
+const events = loadEvents(dir, stats, loadCap);
 const files = existsSync(join(dir, "prs")) ? readdirSync(join(dir, "prs")).filter((f) => f.endsWith(".jsonl")) : [];
 
 const per = new Map<string, { n: number; minority: number; repos: Set<string> }>();

@@ -67,6 +67,8 @@ export interface Report {
     reviewsTotal: number;
     /** Reviewers meeting each bar, over the cached data: (a) ≥230 & ≥10, (b) ≥100 & ≥10, (c) ≥50 & ≥5 (reviews & not_approved). */
     bars: { a: number; b: number; c: number };
+    /** First N unique PRs used per repo file (a pinned snapshot), or null for everything cached. */
+    loadCap: number | null;
   };
   spendUsd: number;
   llmCalls: { fresh: number; cached: number };
@@ -188,7 +190,7 @@ function pairedTable(L: string[], levels: LevelReport[]): void {
 export function renderMarkdown(r: Report): string {
   const L: string[] = [];
   L.push("# Personify — GitHub PR review benchmark", "");
-  L.push(`Generated ${r.generatedAt}. Model: \`${r.config.model}\` for both (a) and (d). Reviewers evaluated: ${r.collected.reviewersEvaluated} of ${r.collected.reviewersEligible} eligible (bars over the cached data: (a) ≥230 reviews & ≥10 not-approved: ${r.collected.bars.a}; (b) ≥100 & ≥10: ${r.collected.bars.b}; (c) ≥50 & ≥5: ${r.collected.bars.c}). Spend: ${usd(r.spendUsd)} of ${usd(r.config.maxCostUsd)} (${r.llmCalls.fresh} fresh calls, ${r.llmCalls.cached} cached).`, "");
+  L.push(`Generated ${r.generatedAt}. Model: \`${r.config.model}\` for both (a) and (d). Data: ${r.collected.loadCap ? `first ${r.collected.loadCap} PRs per repo (pinned snapshot)` : "everything cached"}. Reviewers evaluated: ${r.collected.reviewersEvaluated} of ${r.collected.reviewersEligible} eligible (bars over the cached data: (a) ≥230 reviews & ≥10 not-approved: ${r.collected.bars.a}; (b) ≥100 & ≥10: ${r.collected.bars.b}; (c) ≥50 & ≥5: ${r.collected.bars.c}). Spend: ${usd(r.spendUsd)} of ${usd(r.config.maxCostUsd)} (${r.llmCalls.fresh} fresh calls, ${r.llmCalls.cached} cached).`, "");
   if (r.truncated) {
     L.push(r.truncatedExtendedOnly
       ? `> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. All primary checkpoints completed; the extended (n ≥ 100) checkpoints are partial.`

@@ -18,7 +18,7 @@ const numFlag = (name: string): number | undefined => {
 const USAGE =
   "usage: npm run bench:github -- --max-cost <usd> [--dry-run] [--dir data/bench] [--model claude-haiku-5-5] [--reviewers N]\n" +
   "  [--test-size 25] [--context-cap 100] [--concurrency 8] [--min-reviews 230] [--min-minority 10]\n" +
-  "  [--levels 0,10,25,50] [--extended 100:100:10,200:230:10 | none]   (extended = n:minReviews:minMinority)";
+  "  [--load-cap N] [--levels 0,10,25,50] [--extended 100:100:10,200:230:10 | none]   (extended = n:minReviews:minMinority)";
 
 const parseExtended = (v: string | undefined): ExtendedLevel[] | undefined => {
   if (v === undefined) return undefined;
@@ -33,6 +33,7 @@ const parseExtended = (v: string | undefined): ExtendedLevel[] | undefined => {
 const dir = flag("dir") ?? "data/bench";
 const levels = flag("levels")?.split(",").map(Number);
 const extended = parseExtended(flag("extended"));
+const loadCap = numFlag("load-cap");
 const minReviews = numFlag("min-reviews") ?? 230;
 const minMinority = numFlag("min-minority") ?? 10;
 const config = {
@@ -46,7 +47,7 @@ const config = {
 };
 
 if (process.argv.includes("--dry-run")) {
-  const plan = planFromDir(dir, minReviews, minMinority, config);
+  const plan = planFromDir(dir, minReviews, minMinority, config, loadCap);
   console.log(`eligible reviewers: ${plan.reviewers}`);
   for (const r of plan.rows) console.log(`  n=${r.n}: ${r.reviewers} reviewers, ≤ ${r.calls} LLM calls`);
   console.log(`rough cost estimate: $${plan.estimatedUsd.toFixed(2)} (no LLM calls were made)`);
@@ -66,6 +67,7 @@ const report = await runGithubBench({
   maxCostUsd: maxCost,
   minReviews,
   minMinority,
+  loadCap,
   config,
   log: (m) => console.error(m),
 });
