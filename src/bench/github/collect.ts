@@ -93,9 +93,11 @@ const num = (x: unknown): number => (typeof x === "number" && Number.isFinite(x)
 
 const isBot = (a: Obj): boolean => str(a.__typename) === "Bot" || /(\[bot\]|-bot)$/i.test(str(a.login));
 
+/** Whitespace-collapsed, truncated by code points (never splits a surrogate pair, e.g. an emoji). */
 export function summarize(body: string, max = 280): string {
   const s = body.replace(/\s+/g, " ").trim();
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  const cps = Array.from(s);
+  return cps.length > max ? `${cps.slice(0, max - 1).join("")}…` : s;
 }
 
 /** Merge commits (e.g. "Merge branch 'main' into x") are not new author work. Matched by subject: a per-commit `parents` connection costs ~10x the rate limit. */

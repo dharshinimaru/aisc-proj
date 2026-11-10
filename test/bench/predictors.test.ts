@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import Anthropic from "@anthropic-ai/sdk";
 import { BudgetExceededError, costUsd, meteredLlm, withNetworkRetry } from "../../src/bench/github/llm.js";
 import { mineLessons } from "../../src/bench/github/lessons.js";
-import { buildUserPrompt } from "../../src/bench/github/prompt.js";
+import { buildUserPrompt, wellFormed } from "../../src/bench/github/prompt.js";
+import { summarize } from "../../src/bench/github/collect.js";
 import { predictFrontier, predictPersonifyRaw, RepoBaseRate } from "../../src/bench/github/predictors.js";
 import type { ReviewEvent } from "../../src/bench/github/types.js";
 import { ev, mockLlm, pr } from "./helpers.js";
@@ -154,5 +155,29 @@ describe("withNetworkRetry", () => {
     let calls = 0;
     await expect(withNetworkRetry(async () => { calls++; throw new Error("bad request"); }, async () => {})).rejects.toThrow("bad request");
     expect(calls).toBe(1);
+  });
+});
+
+describe("lone surrogates (an emoji cut in half crashed a live run with an HTTP 400)", () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  it("summarize truncates by code point and never leaves a lone surrogate", () => {
+    const body = `${"a".repeat(278)}👍🏽 and more text after`; // the emoji straddles the 279-char cut
+    const out = summarize(body, 280);
+    expect(lone.test(out)).toBe(false);
+    expect(out.endsWith("…")).toBe(true);
+    expect(summarize("short text")).toBe("short text");
+  });
+  it("buildUserPrompt sanitizes lone surrogates already stored in collected data, for the target and history", () => {
+    const bad = { summary: `x \ud83d…`, title: "t\ude00" };
+    const p = buildUserPrompt([ev(1, "approved", bad)], pr(9, bad));
+    expect(lone.test(p)).toBe(false);
+    expect(p).toContain("\uFFFD");
+    expect(() => JSON.stringify({ p })).not.toThrow();
+  });
+  it("is a byte-for-byte no-op on well-formed text, so cached prompts keep their cache keys", () => {
+    const fine = "ok 👍🏽 日本語 ✓";
+    expect(wellFormed(fine)).toBe(fine);
+    const p = buildUserPrompt([ev(1, "approved", { summary: fine })], pr(9, { summary: fine }));
+    expect(wellFormed(p)).toBe(p);
   });
 });
