@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { HierarchicalCalibrator, fitHierLogistic, logit, predictLogistic, reviewerIntercept, type LogisticGroup, type PooledLogistic } from "../../core/calibration/index.js";
 import type { CalibrationKey } from "../../shared/decision.js";
 import { loadEvents, reviewerHistories } from "./dataset.js";
-import { BudgetExceededError, meteredLlm, type BenchLlm } from "./llm.js";
+import { BudgetExceededError, EST_CHARS_PER_TOKEN, meteredLlm, type BenchLlm } from "./llm.js";
 import { BENCH_DOMAIN } from "./lessons.js";
 import { RepoBaseRate, type Prediction } from "./predictors.js";
 import { aggregate, gatePersonalBeatsPooled, panels, PERSONAL_LEVELS, PERSONAL_MIN_REVIEWERS, PREDICTOR_LABEL, type Gate, type LevelReport, type PanelReport, type PredictorKey } from "./report.js";
@@ -204,7 +204,7 @@ export async function estimateOos(opts: OosOptions): Promise<{ plan: Omit<OosPla
   const plan = planOos(opts);
   const estimator: BenchLlm = {
     async complete(req) {
-      return { text: '{"p_approve": 0.5}', inputTokens: Math.ceil((req.system.length + req.user.length) / 3.5), outputTokens: 20, latencyMs: 0 };
+      return { text: '{"p_approve": 0.5}', inputTokens: Math.ceil((req.system.length + req.user.length) / EST_CHARS_PER_TOKEN), outputTokens: 20, latencyMs: 0 };
     },
   };
   const llm = meteredLlm(estimator, { maxCostUsd: Number.POSITIVE_INFINITY, cachePath: join(opts.testDir, "llm-cache.jsonl"), persist: false });

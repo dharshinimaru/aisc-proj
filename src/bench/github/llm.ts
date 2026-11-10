@@ -38,6 +38,13 @@ export function costUsd(model: string, inputTokens: number, outputTokens: number
   return (inputTokens * p.in + outputTokens * p.out) / 1e6;
 }
 
+/**
+ * Characters per input token used by dry-run cost estimates. Calibrated against a real run: the cap-200 rerun
+ * spent $14.9984 on 6,867 calls where the estimate at 3.5 chars/token predicted $0.00142 per call but the
+ * measured cost was $0.00218 per call (1.54x), i.e. about 2.3 chars/token on these prompts (titles, labels, dates).
+ */
+export const EST_CHARS_PER_TOKEN = 2.3;
+
 export class BudgetExceededError extends Error {
   constructor(public spent: number, public max: number) {
     super(`benchmark budget exhausted: $${spent.toFixed(4)} of $${max.toFixed(2)}`);

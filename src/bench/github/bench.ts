@@ -1,7 +1,7 @@
 /** End-to-end: cached PR data → predictions → calibration → report.json + report.md. */
 import { join } from "node:path";
 import { loadEvents, reviewerHistories } from "./dataset.js";
-import { PRICES, meteredLlm, type BenchLlm } from "./llm.js";
+import { EST_CHARS_PER_TOKEN, PRICES, meteredLlm, type BenchLlm } from "./llm.js";
 import { createHash } from "node:crypto";
 import { aggregate, gateCalibratedBeatsRaw, gatePersonalBeatsPooled, panels, PERSONAL_LEVELS, PERSONAL_MIN_REVIEWERS, writeReport, type Report } from "./report.js";
 import { collectPredictions, evaluate, planRun, DEFAULT_CONFIG, type PlanRow, type RunConfig } from "./runner.js";
@@ -79,7 +79,7 @@ export interface FreshEstimate {
 
 /**
  * Cache-aware cost estimate: replays the real run's prompt construction against the real response cache without
- * calling the API, and prices only the calls that would miss it (tokens ≈ chars / 3.5, 20 output tokens).
+ * calling the API, and prices only the calls that would miss it (tokens ≈ chars / EST_CHARS_PER_TOKEN, 20 output tokens).
  * Prompts depend only on history and labels, never on model output, so this matches the real run's calls.
  */
 export async function estimateFreshCost(args: {
@@ -90,7 +90,7 @@ export async function estimateFreshCost(args: {
 }): Promise<FreshEstimate> {
   const estimator: BenchLlm = {
     async complete(req) {
-      return { text: '{"p_approve": 0.5}', inputTokens: Math.ceil((req.system.length + req.user.length) / 3.5), outputTokens: 20, latencyMs: 0 };
+      return { text: '{"p_approve": 0.5}', inputTokens: Math.ceil((req.system.length + req.user.length) / EST_CHARS_PER_TOKEN), outputTokens: 20, latencyMs: 0 };
     },
   };
   const llm = meteredLlm(estimator, { maxCostUsd: Number.POSITIVE_INFINITY, cachePath: args.cachePath, persist: false });
