@@ -101,6 +101,8 @@ export interface Report {
   llmCalls: { fresh: number; cached: number };
   truncated: boolean;
   truncatedExtendedOnly: boolean;
+  /** extendedFirst: the n=100/200 panel is complete; only primary-only reviewers were cut. */
+  truncatedPrimaryTail: boolean;
   truncatedReason?: string;
   /** Primary checkpoints: every eligible reviewer with enough history. */
   levels: LevelReport[];
@@ -312,7 +314,9 @@ export function renderMarkdown(r: Report): string {
   const c = r.collected;
   L.push(`Generated ${r.generatedAt}. Model: \`${r.config.model}\` for (a), (d) and (f). Data: ${c.loadCap ? `first ${c.loadCap} PRs per repo (pinned snapshot${c.snapshot ? ` ${c.snapshot}` : ""})` : "everything cached"}. Reviewers evaluated: ${c.reviewersEvaluated} of ${c.reviewersEligible} eligible (bars over this data: (a) ≥230 reviews & ≥10 not-approved: ${c.bars.a}; (b) ≥100 & ≥10: ${c.bars.b}; (c) ≥50 & ≥5: ${c.bars.c}). Spend: ${usd(r.spendUsd)} of ${usd(r.config.maxCostUsd)} (${r.llmCalls.fresh} fresh calls, ${r.llmCalls.cached} cached).`, "");
   if (r.truncated) {
-    L.push(r.truncatedExtendedOnly
+    L.push(r.truncatedPrimaryTail
+      ? `> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. Every bar-(a) reviewer completed all levels including n=100/200; the cut fell on primary-only reviewers, so the primary table has fewer reviewers than eligible.`
+      : r.truncatedExtendedOnly
       ? `> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. All primary checkpoints completed; the extended (n ≥ 100) checkpoints are partial.`
       : `> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. Only reviewers whose primary checkpoints completed are included.`, "");
   }

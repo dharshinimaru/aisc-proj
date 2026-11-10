@@ -185,6 +185,18 @@ describe("report rendering and end-to-end run on fixture data", () => {
     expect(report.extendedLevels).toEqual([]);
   });
 
+  it("switches to extended-first when the cost estimate exceeds the budget, and not otherwise", async () => {
+    const dir = fixtureDir();
+    const { llm } = mockLlm();
+    const cfg = { levels: [0, 10], extended: [{ n: 20, minReviews: 60, minMinority: 0 }], testSize: 10, contextCap: 40, concurrency: 2 };
+    const logs: string[] = [];
+    const tight = await runGithubBench({ dir, llm, maxCostUsd: 0.0001, minReviews: 60, minMinority: 0, config: cfg, log: (m) => logs.push(m) });
+    expect(logs.some((m) => m.includes("exceeds the $0.0001 budget") && m.includes("extended-eligible reviewers first"))).toBe(true);
+    expect(tight.config.extendedFirst).toBe(true);
+    const roomy = await runGithubBench({ dir, llm, maxCostUsd: 100, minReviews: 60, minMinority: 0, config: cfg });
+    expect(roomy.config.extendedFirst).toBe(false);
+  });
+
   it("reports a truncated run when the budget is exhausted", async () => {
     const dir = fixtureDir();
     const { llm } = mockLlm();

@@ -234,4 +234,46 @@ describe("runner", () => {
       expect(res.reviewers.every((r) => r.levels[40])).toBe(false);
     });
   });
+
+  describe("extendedFirst", () => {
+    // Four reviewers: r1, r2 have plenty of not_approved (extended-eligible); t1, t2 have only 2.
+    const mk = (name: string, offset: number, every: number): ReviewerEventsT =>
+      Array.from({ length: 60 }, (_, i) => ({
+        ...ev(offset + i, i % every === 0 ? "not_approved" : "approved", { title: `${name}-pr-${i}` }, `2026-03-${String(1 + Math.floor(i / 3)).padStart(2, "0")}T${String(i % 3).padStart(2, "0")}:00:00Z`),
+        reviewer: name,
+      }));
+    type ReviewerEventsT = ReviewEvent[];
+    const hs = new Map<string, ReviewEvent[]>([
+      ["t1", mk("t1", 100, 30)], // 2 not_approved → not eligible for the extended level
+      ["r1", mk("r1", 200, 3)],
+      ["t2", mk("t2", 300, 30)],
+      ["r2", mk("r2", 400, 3)],
+    ]);
+    const all = [...hs.values()].flat();
+    const ext = { n: 40, minReviews: 50, minMinority: 10 };
+    const base: RunConfig = { ...cfg, levels: [0, 10], extended: [ext] };
+
+    it("processes extended-eligible reviewers first and gives them every level", async () => {
+      const m = meteredLlm(mockLlm().llm, { maxCostUsd: 100 });
+      const order: string[] = [];
+      const res = await collectPredictions({ histories: hs, allEvents: all, llm: m, config: { ...base, extendedFirst: true }, log: (x) => order.push(x.split(":")[0]!) });
+      const firstTail = order.findIndex((x) => x === "t1" || x === "t2");
+      expect(order.slice(0, firstTail).every((x) => x === "r1" || x === "r2")).toBe(true);
+      expect(res.reviewers.filter((r) => r.levels[40]).map((r) => r.reviewer).sort()).toEqual(["r1", "r2"]);
+      expect(res.truncated).toBe(false);
+    });
+
+    it("when the budget dies, the cut falls on primary-only reviewers and the extended panel is complete", async () => {
+      const probe = meteredLlm(mockLlm().llm, { maxCostUsd: 100 });
+      await collectPredictions({ histories: new Map([["r1", hs.get("r1")!], ["r2", hs.get("r2")!]]), allEvents: all, llm: probe, config: { ...base, extendedFirst: true } });
+      const m = meteredLlm(mockLlm().llm, { maxCostUsd: probe.spent + 0.0008 }); // enough for r1+r2, only a bit of t1
+      const res = await collectPredictions({ histories: hs, allEvents: all, llm: m, config: { ...base, extendedFirst: true } });
+      expect(res.truncated).toBe(true);
+      expect(res.primaryTail).toBe(true);
+      expect(res.extendedOnly).toBe(false);
+      expect(res.reviewers.map((r) => r.reviewer)).toEqual(expect.arrayContaining(["r1", "r2"]));
+      expect(res.reviewers.filter((r) => r.levels[40])).toHaveLength(2);
+      expect(res.reviewers.length).toBeLessThan(4);
+    });
+  });
 });

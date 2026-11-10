@@ -35,6 +35,11 @@ export interface RunConfig {
   /** Extra checkpoints for the bar-(a)/(b) subsets; run after all primary levels so a budget cut can't damage the main table. */
   extended: ExtendedLevel[];
   testSize: number;
+  /**
+   * Run the extended-eligible (bar-(a)) reviewers through every level, extended included, *before* the
+   * remaining primary-only reviewers, so a budget cut trims primary reviewers and never the n=100/200 panel.
+   */
+  extendedFirst: boolean;
   contextCap: number;
   model: string;
   maxReviewers?: number;
@@ -50,6 +55,7 @@ export const DEFAULT_CONFIG: RunConfig = {
     { n: 200, minReviews: 230, minMinority: 10 },
   ],
   testSize: 25,
+  extendedFirst: false,
   contextCap: 100,
   model: "claude-haiku-5-5",
   concurrency: 8,
@@ -120,6 +126,8 @@ export interface Pass1Result {
   /** The budget ran out. If `extendedOnly`, every primary checkpoint finished and only extended ones are partial. */
   truncated: boolean;
   extendedOnly: boolean;
+  /** extendedFirst only: every extended-eligible reviewer finished all levels; the cut fell on primary-only reviewers. */
+  primaryTail: boolean;
   truncatedReason?: string;
   skipped: string[];
 }
@@ -193,9 +201,16 @@ export async function collectPredictions(args: {
   };
   const done = (): ReviewerRaw[] => chosen.filter((r) => out.has(r)).map((r) => out.get(r)!);
 
-  // Phase 1: primary checkpoints for everyone.
-  for (const reviewer of chosen) {
-    const { hist, test } = split(reviewer);
+  const isExtendedEligible = (r: string) => config.extended.some((x) => extendedEligible(args.histories.get(r)!, config, x));
+  const order = config.extendedFirst ? [...chosen.filter(isExtendedEligible), ...chosen.filter((r) => !isExtendedEligible(r))] : chosen;
+  const fail = (e: BudgetExceededError, where: "primary" | "extended" | "tail", what: string): Pass1Result => {
+    log(`budget exhausted ${what}; ${out.size} reviewers have results`);
+    return { reviewers: done(), truncated: true, extendedOnly: where === "extended", primaryTail: where === "tail", truncatedReason: e.message, skipped };
+  };
+
+  // Phase 1: primary checkpoints (and, with extendedFirst, each eligible reviewer's extended ones right after).
+  for (const reviewer of order) {
+    const { hist, test, events } = split(reviewer);
     const cutoff = test[0]!.ts;
     const raw: ReviewerRaw = {
       reviewer,
@@ -205,37 +220,40 @@ export async function collectPredictions(args: {
       baseRate: test.map((e) => baseRate.predict(e.pr.repo, cutoff)),
       levels: {},
     };
+    const inFirstGroup = config.extendedFirst && isExtendedEligible(reviewer);
     try {
       for (const n of config.levels.filter((l) => l <= hist.length)) raw.levels[n] = await computeLevel(opts, config, reviewer, hist, test, n);
+      if (inFirstGroup) {
+        for (const x of config.extended) if (extendedEligible(events, config, x)) raw.levels[x.n] = await computeLevel(opts, config, reviewer, hist, test, x.n);
+      }
     } catch (e) {
       if (e instanceof BudgetExceededError) {
-        log(`budget exhausted during primary levels at ${reviewer}; ${out.size} reviewers complete`);
-        return { reviewers: done(), truncated: true, extendedOnly: false, truncatedReason: e.message, skipped };
+        // The reviewer in flight is incomplete and dropped, so panels only contain complete reviewers.
+        return fail(e, config.extendedFirst && !inFirstGroup ? "tail" : "primary", `at ${reviewer}`);
       }
       throw e;
     }
     out.set(reviewer, raw);
-    log(`${reviewer}: primary done (${out.size}/${chosen.length}) spent $${llm.spent.toFixed(3)}`);
+    log(`${reviewer}: ${inFirstGroup ? "all levels" : "primary"} done (${out.size}/${chosen.length}) spent $${llm.spent.toFixed(3)}`);
   }
 
-  // Phase 2: extended checkpoints, bar-(a)/(b) subsets only.
-  for (const x of config.extended) {
-    for (const reviewer of chosen) {
-      const { hist, test, events } = split(reviewer);
-      if (!extendedEligible(events, config, x)) continue;
-      try {
-        out.get(reviewer)!.levels[x.n] = await computeLevel(opts, config, reviewer, hist, test, x.n);
-        log(`${reviewer}: n=${x.n} done, spent $${llm.spent.toFixed(3)}`);
-      } catch (e) {
-        if (e instanceof BudgetExceededError) {
-          log(`budget exhausted during extended level n=${x.n}; primary levels are complete`);
-          return { reviewers: done(), truncated: true, extendedOnly: true, truncatedReason: e.message, skipped };
+  // Phase 2 (default order): extended checkpoints, bar-(a)/(b) subsets only.
+  if (!config.extendedFirst) {
+    for (const x of config.extended) {
+      for (const reviewer of chosen) {
+        const { hist, test, events } = split(reviewer);
+        if (!extendedEligible(events, config, x)) continue;
+        try {
+          out.get(reviewer)!.levels[x.n] = await computeLevel(opts, config, reviewer, hist, test, x.n);
+          log(`${reviewer}: n=${x.n} done, spent $${llm.spent.toFixed(3)}`);
+        } catch (e) {
+          if (e instanceof BudgetExceededError) return fail(e, "extended", `during extended level n=${x.n}`);
+          throw e;
         }
-        throw e;
       }
     }
   }
-  return { reviewers: done(), truncated: false, extendedOnly: false, skipped };
+  return { reviewers: done(), truncated: false, extendedOnly: false, primaryTail: false, skipped };
 }
 
 // ── Pass 2 ──────────────────────────────────────────────────────────

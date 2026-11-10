@@ -38,7 +38,7 @@ export const NOTES = (c: RunConfig, minReviews: number, minMinority: number): st
   "**Brier is the primary metric** (a proper scoring rule). Per-reviewer ECE uses 10 equal-width bins on a small test window, is noisy and biased upward, and a constant predictor can score low on it, so it is secondary and not gated. Test windows hold few not_approved labels, so individual reviewer scores are driven by a handful of events; the gates compare paired differences across reviewers with bootstrap CIs.",
   "Balanced panels hold the same reviewers at every level, so the widening test is not an artefact of which reviewers reach which n.",
   "Cost and latency per decision cover the LLM call at test time (+ calibration, negligible). Window warm-up calls are billed to total spend, not to per-decision cost. Cached responses report their original tokens/latency; only fresh calls count toward spend.",
-  "Budget overshoot is bounded by `concurrency` in-flight calls.",
+  "Budget overshoot is bounded by `concurrency` in-flight calls. With `extendedFirst` (set automatically when the estimate exceeds the budget) the bar-(a) reviewers run through every level before the primary-only reviewers, so a budget cut trims primary-only reviewers and never the n=100/200 panel.",
 ];
 
 export interface BenchPlan {
@@ -70,7 +70,7 @@ export function planBench(histories: Map<string, ReviewEvent[]>, config: RunConf
 }
 
 export async function runGithubBench(opts: BenchOptions): Promise<Report> {
-  const config: RunConfig = { ...DEFAULT_CONFIG, ...opts.config };
+  let config: RunConfig = { ...DEFAULT_CONFIG, ...opts.config };
   const minReviews = opts.minReviews ?? 230;
   const minMinority = opts.minMinority ?? 10;
   const log = opts.log ?? (() => {});
@@ -79,6 +79,11 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
   const llm = meteredLlm(opts.llm, { maxCostUsd: opts.maxCostUsd, cachePath: join(opts.dir, "llm-cache.jsonl") });
 
   const plan = planBench(histories, config);
+  if (!config.extendedFirst && plan.estimatedUsd > opts.maxCostUsd) {
+    // The plan won't fit: protect the n=100/200 panel (it answers "personal beats pooled") and trim primary-only reviewers instead.
+    config = { ...config, extendedFirst: true };
+    log(`estimated cost $${plan.estimatedUsd.toFixed(2)} exceeds the $${opts.maxCostUsd} budget: running extended-eligible reviewers first so any cut falls on primary-only reviewers`);
+  }
   log(`plan: ${plan.rows.map((r) => `n=${r.n}: ${r.reviewers} reviewers`).join("; ")}; estimated cost ≈ $${plan.estimatedUsd.toFixed(2)} (budget $${opts.maxCostUsd})`);
   const pass1 = await collectPredictions({ histories, allEvents: events, llm, config, log });
   const perReviewer = await evaluate(pass1.reviewers, undefined, config.levels);
@@ -112,6 +117,7 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
     llmCalls: { ...llm.calls },
     truncated: pass1.truncated,
     truncatedExtendedOnly: pass1.extendedOnly,
+    truncatedPrimaryTail: pass1.primaryTail,
     ...(pass1.truncatedReason ? { truncatedReason: pass1.truncatedReason } : {}),
     levels,
     extendedLevels,
