@@ -44,19 +44,37 @@ export class BudgetExceededError extends Error {
   }
 }
 
+/**
+ * An hour-long benchmark must survive a network blip (DNS, wifi). The SDK already retries a few
+ * times with short backoff; on top of that, keep retrying connection-level failures for a few minutes.
+ * API errors (4xx/5xx with a status) are not retried here — the SDK handles the retryable ones.
+ */
+export async function withNetworkRetry<T>(fn: () => Promise<T>, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)), attempts = 8): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!(e instanceof Anthropic.APIConnectionError) || i >= attempts - 1) throw e;
+      await sleep(Math.min(60_000, 5_000 * 2 ** i));
+    }
+  }
+}
+
 export function createAnthropicBenchLlm(apiKey: string | undefined = process.env.ANTHROPIC_API_KEY): BenchLlm {
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set");
-  const client = new Anthropic({ apiKey });
+  const client = new Anthropic({ apiKey, maxRetries: 6 });
   return {
     async complete({ model, system, user, maxTokens }) {
       const t0 = Date.now();
-      const res = await client.messages.create({
-        model,
-        system,
-        max_tokens: maxTokens,
-        messages: [{ role: "user", content: user }],
-        output_config: { effort: "low" }, // a one-number classification; thinking tokens bill as output
-      });
+      const res = await withNetworkRetry(() =>
+        client.messages.create({
+          model,
+          system,
+          max_tokens: maxTokens,
+          messages: [{ role: "user", content: user }],
+          output_config: { effort: "low" }, // a one-number classification; thinking tokens bill as output
+        }),
+      );
       return {
         text: res.content.map((b) => (b.type === "text" ? b.text : "")).join(""),
         inputTokens: res.usage.input_tokens,

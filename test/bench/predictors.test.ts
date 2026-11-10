@@ -2,7 +2,8 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BudgetExceededError, costUsd, meteredLlm } from "../../src/bench/github/llm.js";
+import Anthropic from "@anthropic-ai/sdk";
+import { BudgetExceededError, costUsd, meteredLlm, withNetworkRetry } from "../../src/bench/github/llm.js";
 import { mineLessons } from "../../src/bench/github/lessons.js";
 import { buildUserPrompt } from "../../src/bench/github/prompt.js";
 import { predictFrontier, predictPersonifyRaw, RepoBaseRate } from "../../src/bench/github/predictors.js";
@@ -136,5 +137,22 @@ describe("meteredLlm", () => {
     expect(m2.spent).toBe(0);
     await expect(m2.complete({ ...req, user: "different" })).rejects.toBeInstanceOf(BudgetExceededError);
     expect(readFileSync(path, "utf8").trim().split("\n")).toHaveLength(1);
+  });
+});
+
+describe("withNetworkRetry", () => {
+  const conn = () => new Anthropic.APIConnectionError({ message: "Connection error." });
+  it("retries connection errors with backoff and then succeeds", async () => {
+    let n = 0;
+    const sleeps: number[] = [];
+    const out = await withNetworkRetry(async () => { if (++n < 3) throw conn(); return "ok"; }, async (ms) => void sleeps.push(ms));
+    expect(out).toBe("ok");
+    expect(sleeps).toEqual([5000, 10000]);
+  });
+  it("gives up after the attempt limit, and never retries other errors", async () => {
+    await expect(withNetworkRetry(async () => { throw conn(); }, async () => {}, 3)).rejects.toBeInstanceOf(Anthropic.APIConnectionError);
+    let calls = 0;
+    await expect(withNetworkRetry(async () => { calls++; throw new Error("bad request"); }, async () => {})).rejects.toThrow("bad request");
+    expect(calls).toBe(1);
   });
 });
