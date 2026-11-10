@@ -222,3 +222,19 @@ describe("deepening", () => {
     expect(loadPrRecords(dir)).toHaveLength(1);
   });
 });
+
+describe("skipRepos (second scan takes the next repos in the same ranking)", () => {
+  it("discovery excludes the skipped repos and keeps the merged-PR ordering", async () => {
+    const dir = tmp();
+    const ranking: Record<string, number> = { "a/top": 9000, "b/second": 8000, "c/third": 7000, "d/fourth": 6000 };
+    const gh: GraphqlRunner = async (query, vars) => {
+      if (query.includes("search(")) {
+        return { data: { rateLimit: { remaining: 5000, resetAt: "2026-01-01T00:00:10Z" }, search: { nodes: Object.entries(ranking).map(([nameWithOwner, totalCount]) => ({ nameWithOwner, pullRequests: { totalCount } })) } } };
+      }
+      return { data: { rateLimit: { remaining: 5000, resetAt: "x" }, repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } };
+    };
+    await collect({ dir, gh, sleep: async () => {}, skipRepos: ["a/top", "b/second"], maxRepos: 5, minMinority: 0 });
+    const state = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+    expect(state.repos).toEqual(["c/third", "d/fourth"]);
+  });
+});

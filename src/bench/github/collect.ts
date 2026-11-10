@@ -52,6 +52,8 @@ export interface CollectOptions {
   concurrency?: number;
   /** Discovery keeps repos with at least this many merged PRs. */
   minMergedPrs?: number;
+  /** Repos excluded from discovery, e.g. an earlier scan, so a second scan takes the *next* repos in the same ranking. */
+  skipRepos?: string[];
   maxPrsPerRepo?: number;
   maxRepos?: number;
   pageSize?: number;
@@ -223,7 +225,7 @@ export async function collect(opts: CollectOptions): Promise<CollectResult> {
   if (opts.repos?.length) {
     for (const r of opts.repos) if (!state.repos.includes(r)) state.repos.push(r);
   } else if (state.repos.length === 0) {
-    state.repos = await discoverRepos({ call, now, log, maxRepos: opts.maxRepos ?? 40, minMergedPrs: opts.minMergedPrs ?? 1500 });
+    state.repos = await discoverRepos({ call, now, log, maxRepos: opts.maxRepos ?? 40, minMergedPrs: opts.minMergedPrs ?? 1500, skip: new Set(opts.skipRepos ?? []) });
   }
   saveState(opts.dir, state);
 
@@ -309,6 +311,7 @@ async function discoverRepos(a: {
   log: (m: string) => void;
   maxRepos: number;
   minMergedPrs: number;
+  skip: Set<string>;
 }): Promise<string[]> {
   const since = new Date(a.now().getTime() - 30 * 86400_000).toISOString().slice(0, 10);
   const found = new Map<string, number>();
@@ -318,7 +321,7 @@ async function discoverRepos(a: {
       for (const node of arr(obj(obj(obj(res).data).search).nodes).map(obj)) {
         const name = str(node.nameWithOwner);
         const merged = num(obj(node.pullRequests).totalCount);
-        if (name && merged >= a.minMergedPrs) found.set(name, merged);
+        if (name && merged >= a.minMergedPrs && !a.skip.has(name)) found.set(name, merged);
       }
     } catch (e) {
       a.log(`discovery: ${lang} failed (${(e as Error).message.slice(0, 80)})`);

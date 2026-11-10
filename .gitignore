@@ -16,3 +16,4 @@ coverage/
 data/bench/
 .vercel
 .env*
+data/bench-oos/
