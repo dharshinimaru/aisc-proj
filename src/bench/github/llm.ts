@@ -98,7 +98,7 @@ export interface MeteredLlm {
 }
 
 /** Wrap a BenchLlm with a disk cache (jsonl, optional) and a budget. */
-export function meteredLlm(inner: BenchLlm, opts: { maxCostUsd: number; cachePath?: string }): MeteredLlm {
+export function meteredLlm(inner: BenchLlm, opts: { maxCostUsd: number; cachePath?: string; /** false: read the cache but never write to it (dry runs). Default true. */ persist?: boolean }): MeteredLlm {
   const cache = new Map<string, LlmResponse>();
   if (opts.cachePath) {
     if (existsSync(opts.cachePath)) {
@@ -111,7 +111,7 @@ export function meteredLlm(inner: BenchLlm, opts: { maxCostUsd: number; cachePat
           /* torn final line from a killed run */
         }
       }
-    } else {
+    } else if (opts.persist !== false) {
       mkdirSync(dirname(opts.cachePath), { recursive: true });
     }
   }
@@ -138,7 +138,7 @@ export function meteredLlm(inner: BenchLlm, opts: { maxCostUsd: number; cachePat
       state.spent += cost;
       state.calls.fresh++;
       cache.set(k, res);
-      if (opts.cachePath) appendFileSync(opts.cachePath, JSON.stringify({ k, ...res }) + "\n");
+      if (opts.cachePath && opts.persist !== false) appendFileSync(opts.cachePath, JSON.stringify({ k, ...res }) + "\n");
       return { ...res, costUsd: cost, cached: false };
     },
   };

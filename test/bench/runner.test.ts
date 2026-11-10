@@ -162,6 +162,25 @@ describe("runner", () => {
       expect(before.find((r) => r.reviewer === "r2")!.levels[0]!.f.brier).toBeCloseTo(before.find((r) => r.reviewer === "r2")!.levels[0]!.d.brier, 10);
     });
 
+    it("(g) reuses cached scores (no LLM calls) and never sees the reviewer's own test labels or future outcomes", async () => {
+      const raws = await collect();
+      const { llm, requests } = mockLlm();
+      const before = await evaluate(raws, tick);
+      expect(requests).toHaveLength(0); // evaluate() has no LLM handle at all
+      const r1 = before.find((r) => r.reviewer === "r1")!.levels[30]!;
+      for (const v of [r1.g.brier, r1.g.ece, r1.g.accuracy]) expect(Number.isFinite(v)).toBe(true);
+      // changing r1's own window labels changes (g); changing only r1's *test* labels cannot change its predictions
+      const flippedWindow = raws.map((r) =>
+        r.reviewer === "r1" ? { ...r, levels: { ...r.levels, 30: { ...r.levels[30]!, window: r.levels[30]!.window.map((w) => ({ ...w, y: (1 - w.y) as 0 | 1 })) } } } : r,
+      );
+      const after = await evaluate(flippedWindow, tick);
+      expect(after.find((r) => r.reviewer === "r1")!.levels[30]!.g.brier).not.toBeCloseTo(r1.g.brier, 6);
+      // at n = 0 there are no outcomes, so (g) is the pooled a·logit + b recalibration alone and differs from raw (a)
+      const r2 = before.find((r) => r.reviewer === "r2")!.levels[0]!;
+      expect(r2.g.brier).not.toBeCloseTo(r2.a.brier, 6);
+      void llm;
+    });
+
     it("poolLevels pins the prior to the chosen windows, so extra levels cannot move primary numbers", async () => {
       // Others' level-10 windows say "always rejected", their level-30 windows say "always approved", same raw score 0.9.
       const pred = (p: number) => ({ p, costUsd: 0, latencyMs: 0, parsed: true });

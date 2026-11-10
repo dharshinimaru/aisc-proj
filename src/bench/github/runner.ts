@@ -14,7 +14,7 @@
  *   of every *other* reviewer (leave-one-reviewer-out prior), refit, then this reviewer's n-window
  *   outcomes, then calibrates their test scores. So (d) at n=0 is "pooled prior only".
  */
-import { HierarchicalCalibrator, accuracy, brier, ece } from "../../core/calibration/index.js";
+import { HierarchicalCalibrator, accuracy, brier, ece, fitHierLogistic, logit, predictLogistic, reviewerIntercept, type LogisticGroup } from "../../core/calibration/index.js";
 import type { CalibrationKey } from "../../shared/decision.js";
 import { BudgetExceededError, type MeteredLlm } from "./llm.js";
 import { BENCH_DOMAIN } from "./lessons.js";
@@ -98,7 +98,7 @@ export interface ReviewerResult {
   testSize: number;
   testApprovalRate: number;
   /** keyed by n */
-  levels: Record<number, { z: Metrics; c: Metrics; e: Metrics; a: Metrics; f: Metrics; d0: Metrics; d: Metrics }>;
+  levels: Record<number, { z: Metrics; c: Metrics; e: Metrics; a: Metrics; f: Metrics; g: Metrics; d0: Metrics; d: Metrics }>;
 }
 
 /** The always-approve baseline: P(approve) = 1 on every test point, no model, no cost. */
@@ -286,6 +286,19 @@ export async function evaluate(
     await cal.refitPriors();
     await calPooled.refitPriors();
 
+    // (g): hierarchical logistic on the plain (a) scores. a, b and the intercept variance τ² are fit on the *other*
+    // reviewers' pooled windows (same windows as the pooled prior); this reviewer's intercept comes from their own
+    // n-window only. No LLM calls: it reuses the cached (a) scores.
+    const groupsG: LogisticGroup[] = [];
+    for (const o of reviewers) {
+      if (o.reviewer === r.reviewer) continue;
+      const ns = Object.keys(o.levels).map(Number).filter((n) => !poolLevels || poolLevels.includes(n));
+      if (ns.length === 0) continue;
+      const w = o.levels[Math.max(...ns)]!.window;
+      groupsG.push({ x: w.map((v) => logit(v.pa)), y: w.map((v) => v.y) });
+    }
+    const fitG = fitHierLogistic(groupsG);
+
     const levels: ReviewerResult["levels"] = {};
     for (const [nStr, lv] of Object.entries(r.levels)) {
       const n = Number(nStr);
@@ -304,6 +317,8 @@ export async function evaluate(
         const { answer } = await calPooled.calibrate(k, { type: "noul", p: raw.p });
         pooledOnly.push({ ...raw, p: (answer as { value: number }).value });
       }
+      const u = reviewerIntercept(fitG, lv.window.map((w) => logit(w.pa)), lv.window.map((w) => w.y));
+      const hier: Prediction[] = lv.a.map((raw) => ({ ...raw, p: predictLogistic(fitG, u, raw.p) }));
       // (e): the reviewer's own Laplace-smoothed approve rate over the same n past reviews (0.5 when n = 0).
       const ownRate = (lv.window.reduce((s, w) => s + w.y, 0) + 1) / (lv.window.length + 2);
       const own: Prediction[] = r.y.map(() => ({ p: ownRate, costUsd: 0, latencyMs: 0, parsed: true }));
@@ -313,6 +328,7 @@ export async function evaluate(
         e: metricsFor(own, r.y),
         a: metricsFor(lv.a, r.y),
         f: metricsFor(pooledOnly, r.y),
+        g: metricsFor(hier, r.y),
         d0: metricsFor(lv.d, r.y),
         d: metricsFor(calibrated, r.y, calMs),
       };

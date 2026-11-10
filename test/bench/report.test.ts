@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runGithubBench } from "../../src/bench/github/bench.js";
+import { estimateFreshCost, runGithubBench } from "../../src/bench/github/bench.js";
+import { loadEvents, reviewerHistories } from "../../src/bench/github/dataset.js";
+import { DEFAULT_CONFIG } from "../../src/bench/github/runner.js";
 import { aggregate, gateCalibratedBeatsRaw, gatePersonalBeatsPooled, panels, renderMarkdown } from "../../src/bench/github/report.js";
 import type { Metrics, ReviewerResult } from "../../src/bench/github/runner.js";
 import type { PrRecord } from "../../src/bench/github/types.js";
@@ -14,13 +16,13 @@ const m = (brier: number, ece = 0.1): Metrics => ({ n: 30, accuracy: 0.7, brier,
  * Reviewers with the given levels. Brier of (a) and (f) is base; (d) = base + gap(n) + a tiny per-reviewer jitter
  * (constant across n, so it spreads the CI without touching slopes). ECE is irrelevant to the gates.
  */
-function panelResults(count: number, levels: number[], gap: (n: number) => number, { aGap = (n: number) => gap(n) } = {}): ReviewerResult[] {
+function panelResults(count: number, levels: number[], gap: (n: number) => number, { aGap = (n: number) => gap(n), gGap = (_n: number) => 0 } = {}): ReviewerResult[] {
   return Array.from({ length: count }, (_, i) => {
     const jitter = ((i % 5) - 2) * 0.001;
     const lv: ReviewerResult["levels"] = {};
     for (const n of levels) {
       const base = 0.15;
-      lv[n] = { z: m(0.3), c: m(0.14), e: m(0.14), a: m(base - aGap(n) + gap(n) * 0), f: m(base), d0: m(base), d: m(base + gap(n) + jitter) };
+      lv[n] = { z: m(0.3), c: m(0.14), e: m(0.14), a: m(base - aGap(n) + gap(n) * 0), f: m(base), g: m(base + gGap(n) + jitter), d0: m(base), d: m(base + gap(n) + jitter) };
     }
     return { reviewer: `r${i}`, testSize: 25, testApprovalRate: 0.8, levels: lv };
   });
@@ -55,7 +57,7 @@ describe("verdict 1: calibrated beats raw ((d) vs (a), Brier primary)", () => {
   it("INCONCLUSIVE when the CI straddles zero", () => {
     const noisy = Array.from({ length: 60 }, (_, i) => {
       const d = i % 2 ? 0.16 : 0.138; // mean slightly < 0 vs base .15, wide spread
-      return { reviewer: `r${i}`, testSize: 25, testApprovalRate: 0.8, levels: { 25: { z: m(0.3), c: m(0.14), e: m(0.14), a: m(0.15), f: m(0.15), d0: m(0.15), d: m(d) } } };
+      return { reviewer: `r${i}`, testSize: 25, testApprovalRate: 0.8, levels: { 25: { z: m(0.3), c: m(0.14), e: m(0.14), a: m(0.15), f: m(0.15), g: m(0.15), d0: m(0.15), d: m(d) } } };
     });
     expect(gateCalibratedBeatsRaw(aggregate(noisy, [25]), { gateLevels: [25], minReviewers: 50 }).verdict).toBe("INCONCLUSIVE");
   });
@@ -72,7 +74,7 @@ describe("verdict 2: personal beats pooled ((d) vs (f), and does the gap widen)"
   it("PASS when (d) beats (f) at 50/100/200 and the gap widens with n", () => {
     const { g, panels: p } = run((n) => -0.004 * Math.log2(n));
     expect(g.verdict).toBe("PASS");
-    const big = p.find((x) => x.vs === "f" && x.levels.length === 5)!;
+    const big = p.find((x) => x.vs === "d-f" && x.levels.length === 5)!;
     expect(big.reviewers).toBe(30);
     expect(big.slope.mean).toBeCloseTo(-0.004, 6);
     expect(big.byLevel.map((b) => b.n)).toEqual(LEVELS);
@@ -92,11 +94,25 @@ describe("verdict 2: personal beats pooled ((d) vs (f), and does the gap widen)"
     expect(g.verdict).toBe("INCONCLUSIVE");
     expect(g.levels.every((l) => l.status === "underpowered")).toBe(true);
   });
+  it("judges (g) against (f) separately: the (d) verdict can fail while (g) passes, and (g)'s is labelled exploratory", () => {
+    const r = panelResults(30, LEVELS, () => 0, { aGap: () => 0, gGap: (n) => -0.004 * Math.log2(n) });
+    const lv = aggregate(r, LEVELS);
+    const pans = panels(r, [[10, 25, 50], LEVELS]);
+    const d = gatePersonalBeatsPooled(lv, pans);
+    const g = gatePersonalBeatsPooled(lv, pans, { levels: [50, 100, 200], minReviewers: 25, pair: "g-f" });
+    expect(d.verdict).toBe("FAIL");
+    expect(g.verdict).toBe("PASS");
+    expect(g.name).toContain("exploratory");
+    expect(g.question).toContain("added after (d)'s result was known");
+    expect(lv.find((l) => l.n === 50)!.vs["g-f"].brier.mean).toBeCloseTo(-0.004 * Math.log2(50), 6);
+    expect(lv.find((l) => l.n === 50)!.vs["d-g"].brier.mean).toBeGreaterThan(0);
+  });
+
   it("panels only include reviewers present at every level (balanced), not everyone", () => {
     const some = panelResults(20, [10, 25, 50], () => -0.01);
     const fewer = panelResults(12, [10, 25, 50, 100], () => -0.01).map((r, i) => ({ ...r, reviewer: `x${i}` }));
     const p = panels([...some, ...fewer], [[10, 25, 50], [10, 25, 50, 100]]);
-    const f = p.filter((x) => x.vs === "f");
+    const f = p.filter((x) => x.vs === "d-f");
     expect(f.map((x) => [x.levels.length, x.reviewers])).toEqual([[3, 32], [4, 12]]);
   });
 });
@@ -145,6 +161,7 @@ describe("report rendering and end-to-end run on fixture data", () => {
     expect(report.levels.map((l) => l.n)).toEqual([0, 10, 30]);
     expect(report.gate.verdict).toBe("INCONCLUSIVE"); // 3 reviewers, and no gate levels at 25/50
     expect(report.gatePersonal.verdict).toBe("INCONCLUSIVE");
+    expect(report.gatePersonalG.verdict).toBe("INCONCLUSIVE");
     expect(report.spendUsd).toBeGreaterThan(0);
 
     const json = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
@@ -161,8 +178,11 @@ describe("report rendering and end-to-end run on fixture data", () => {
     expect(md).toContain("| n past | reviewers | approve rate | predictor | Brier (primary) | ECE | cost / decision | latency ms | accuracy (secondary) |");
     expect(md).toContain("(e) reviewer's own approve rate");
     expect(md).toContain("(f) frontier LLM + pooled calibration only");
+    expect(md).toContain("(g) hierarchical logistic: pooled a, b + partially pooled per-reviewer intercept");
     expect(md).toContain("## (d) vs (f) pooled-only calibration, paired by reviewer");
+    expect(md).toContain("## (g) hierarchical logistic vs (f) pooled-only calibration, paired by reviewer");
     expect(md).toContain("## (d) vs (e) reviewer's own approve rate, paired by reviewer");
+    expect(md).toContain("Personal beats pooled, with (g) (exploratory)");
     expect(md).toContain("ECE (10 equal-width bins) is secondary");
     expect(md).toContain("Jev is not included");
     expect(md).toBe(renderMarkdown(report));
@@ -195,6 +215,31 @@ describe("report rendering and end-to-end run on fixture data", () => {
     expect(tight.config.extendedFirst).toBe(true);
     const roomy = await runGithubBench({ dir, llm, maxCostUsd: 100, minReviews: 60, minMinority: 0, config: cfg });
     expect(roomy.config.extendedFirst).toBe(false);
+  });
+
+  it("estimateFreshCost is cache-aware, matches the real run's calls, and never writes to the cache", async () => {
+    const dir = fixtureDir();
+    const { llm } = mockLlm();
+    const cfg = { levels: [0, 10], extended: [], testSize: 10, contextCap: 40, concurrency: 2 };
+    const events = loadEvents(dir);
+    const histories = reviewerHistories(events, 60, 0);
+    const cachePath = join(dir, "llm-cache.jsonl");
+    const cold = await estimateFreshCost({ histories, allEvents: events, config: { ...DEFAULT_CONFIG, ...cfg }, cachePath });
+    expect(cold.freshCalls).toBeGreaterThan(0);
+    expect(() => readFileSync(cachePath, "utf8")).toThrow(); // the dry run created no cache file
+
+    const real = await runGithubBench({ dir, llm, maxCostUsd: 100, minReviews: 60, minMinority: 0, config: cfg });
+    expect(real.llmCalls.fresh).toBe(cold.freshCalls); // the estimate predicted exactly the calls the real run made
+    const lines = readFileSync(cachePath, "utf8").trim().split("\n").length;
+
+    const warm = await estimateFreshCost({ histories, allEvents: events, config: { ...DEFAULT_CONFIG, ...cfg }, cachePath });
+    expect(warm.freshCalls).toBe(0);
+    expect(warm.estimatedUsd).toBe(0);
+    // a different context cap changes some prompts, so only those would be fresh
+    const wider = await estimateFreshCost({ histories, allEvents: events, config: { ...DEFAULT_CONFIG, ...cfg, contextCap: 5 }, cachePath });
+    expect(wider.freshCalls).toBeGreaterThan(0);
+    expect(wider.freshCalls).toBeLessThan(cold.freshCalls);
+    expect(readFileSync(cachePath, "utf8").trim().split("\n")).toHaveLength(lines);
   });
 
   it("reports a truncated run when the budget is exhausted", async () => {

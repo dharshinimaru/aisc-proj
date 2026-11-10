@@ -1,10 +1,9 @@
 /** End-to-end: cached PR data → predictions → calibration → report.json + report.md. */
 import { join } from "node:path";
 import { loadEvents, reviewerHistories } from "./dataset.js";
-import { meteredLlm, type BenchLlm } from "./llm.js";
-import { PRICES } from "./llm.js";
+import { PRICES, meteredLlm, type BenchLlm } from "./llm.js";
 import { createHash } from "node:crypto";
-import { aggregate, gateCalibratedBeatsRaw, gatePersonalBeatsPooled, panels, writeReport, type Report } from "./report.js";
+import { aggregate, gateCalibratedBeatsRaw, gatePersonalBeatsPooled, panels, PERSONAL_LEVELS, PERSONAL_MIN_REVIEWERS, writeReport, type Report } from "./report.js";
 import { collectPredictions, evaluate, planRun, DEFAULT_CONFIG, type PlanRow, type RunConfig } from "./runner.js";
 import type { ReviewEvent } from "./types.js";
 
@@ -21,6 +20,8 @@ export interface BenchOptions {
   loadCap?: number;
   /** Marks the report as interim with this explanation. */
   interim?: string;
+  /** Switch to extended-first ordering when the cache-aware estimate exceeds the budget (default true). */
+  autoExtendedFirst?: boolean;
   log?: (m: string) => void;
   now?: () => Date;
 }
@@ -31,6 +32,7 @@ export const NOTES = (c: RunConfig, minReviews: number, minMinority: number): st
   `Split: per reviewer, the last ${c.testSize} labelled reviews are the test window (identical for every predictor and every n); checkpoint n gives each predictor the n reviews immediately before the window. Chronological only; no shuffling. A reviewer reaches n only with ≥ n + ${c.testSize} reviews, so reviewer counts shrink as n grows (shown per row).`,
   `Eligible reviewers: ≥ ${minReviews} labelled reviews and ≥ ${minMinority} not_approved. Extended checkpoints: ${c.extended.map((x) => `n=${x.n} for reviewers with ≥ ${x.minReviews} reviews and ≥ ${x.minMinority} not_approved`).join("; ") || "none"}.`,
   "**Predictors.** (z) always-approve, P = 1. (c) Laplace-smoothed per-repo approve rate over all collected reviewers' reviews before the test window; flat in n. (e) the reviewer's own Laplace-smoothed approve rate over the same n past reviews (0.5 at n = 0). (a) the frontier LLM with the n past reviews in context. (f) (a)'s exact scores passed through the *pooled* calibration prior only: no per-user correction, no lessons, never sees this reviewer's outcomes. (d) Personify: (a)'s prompt plus verified lessons → raw score → pooled prior + per-user correction fit on the n-window. (d′) is (d) before calibration.",
+  "(g) Hierarchical logistic: logit(p) = a·logit(p_LLM) + b + u_reviewer, with a, b and the variance of u fit across the *other* reviewers' pooled windows and u_reviewer fit on this reviewer's own n past outcomes only (Gaussian prior, partially pooled). It reuses the cached (a) scores: no extra LLM calls. P(LLM) is clipped to [0.01, 0.99] before the logit. (g) was added after (d)'s result was known, so its verdict is exploratory.",
   "**What (d) − (f) isolates**: everything personal, i.e. the verified lessons in the prompt plus the per-user calibration correction. (f) − (a) isolates the pooled calibration. (d) − (a) is the sum.",
   `(a), (d) and (f) use the same model (\`${c.model}\`); each prompt carries at most the ${c.contextCap} most recent past reviews, so at n above ${c.contextCap} (a)/(f) cannot use extra history while (d) can use the extra outcomes via calibration and lessons.`,
   "Lessons: support ≥ 3, contradictions ≤ ⅓ of support, precision ≥ 0.10 above the reviewer's base rate, mined only from the n past reviews.",
@@ -69,6 +71,33 @@ export function planBench(histories: Map<string, ReviewEvent[]>, config: RunConf
   return { rows, estimatedUsd: estimateCost(rows, config) };
 }
 
+export interface FreshEstimate {
+  freshCalls: number;
+  cachedCalls: number;
+  estimatedUsd: number;
+}
+
+/**
+ * Cache-aware cost estimate: replays the real run's prompt construction against the real response cache without
+ * calling the API, and prices only the calls that would miss it (tokens ≈ chars / 3.5, 20 output tokens).
+ * Prompts depend only on history and labels, never on model output, so this matches the real run's calls.
+ */
+export async function estimateFreshCost(args: {
+  histories: Map<string, ReviewEvent[]>;
+  allEvents: ReviewEvent[];
+  config: RunConfig;
+  cachePath: string;
+}): Promise<FreshEstimate> {
+  const estimator: BenchLlm = {
+    async complete(req) {
+      return { text: '{"p_approve": 0.5}', inputTokens: Math.ceil((req.system.length + req.user.length) / 3.5), outputTokens: 20, latencyMs: 0 };
+    },
+  };
+  const llm = meteredLlm(estimator, { maxCostUsd: Number.POSITIVE_INFINITY, cachePath: args.cachePath, persist: false });
+  await collectPredictions({ histories: args.histories, allEvents: args.allEvents, llm, config: args.config });
+  return { freshCalls: llm.calls.fresh, cachedCalls: llm.calls.cached, estimatedUsd: llm.spent };
+}
+
 export async function runGithubBench(opts: BenchOptions): Promise<Report> {
   let config: RunConfig = { ...DEFAULT_CONFIG, ...opts.config };
   const minReviews = opts.minReviews ?? 230;
@@ -79,12 +108,13 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
   const llm = meteredLlm(opts.llm, { maxCostUsd: opts.maxCostUsd, cachePath: join(opts.dir, "llm-cache.jsonl") });
 
   const plan = planBench(histories, config);
-  if (!config.extendedFirst && plan.estimatedUsd > opts.maxCostUsd) {
+  const fresh = await estimateFreshCost({ histories, allEvents: events, config, cachePath: join(opts.dir, "llm-cache.jsonl") });
+  log(`plan: ${plan.rows.map((r) => `n=${r.n}: ${r.reviewers} reviewers`).join("; ")}; cache-aware estimate ≈ $${fresh.estimatedUsd.toFixed(2)} for ${fresh.freshCalls} fresh calls (${fresh.cachedCalls} cached) (budget $${opts.maxCostUsd})`);
+  if ((opts.autoExtendedFirst ?? true) && !config.extendedFirst && fresh.estimatedUsd > opts.maxCostUsd) {
     // The plan won't fit: protect the n=100/200 panel (it answers "personal beats pooled") and trim primary-only reviewers instead.
     config = { ...config, extendedFirst: true };
-    log(`estimated cost $${plan.estimatedUsd.toFixed(2)} exceeds the $${opts.maxCostUsd} budget: running extended-eligible reviewers first so any cut falls on primary-only reviewers`);
+    log(`estimated cost $${fresh.estimatedUsd.toFixed(2)} exceeds the $${opts.maxCostUsd} budget: running extended-eligible reviewers first so any cut falls on primary-only reviewers`);
   }
-  log(`plan: ${plan.rows.map((r) => `n=${r.n}: ${r.reviewers} reviewers`).join("; ")}; estimated cost ≈ $${plan.estimatedUsd.toFixed(2)} (budget $${opts.maxCostUsd})`);
   const pass1 = await collectPredictions({ histories, allEvents: events, llm, config, log });
   const perReviewer = await evaluate(pass1.reviewers, undefined, config.levels);
   const levels = aggregate(perReviewer, config.levels);
@@ -124,6 +154,7 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
     panels: pans,
     gate: gateCalibratedBeatsRaw(levels),
     gatePersonal: gatePersonalBeatsPooled(allLevels, pans),
+    gatePersonalG: gatePersonalBeatsPooled(allLevels, pans, { levels: PERSONAL_LEVELS, minReviewers: PERSONAL_MIN_REVIEWERS, pair: "g-f" }),
     perReviewer,
     notes: NOTES(config, minReviews, minMinority),
   };
@@ -131,9 +162,17 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
   return report;
 }
 
-/** Dry run: what would run and what it would roughly cost. No LLM, no API key. */
-export function planFromDir(dir: string, minReviews: number, minMinority: number, partial?: Partial<RunConfig>, loadCap?: number): BenchPlan & { reviewers: number } {
+/** Dry run: what would run, and what it would cost given the response cache. No LLM, no API key. */
+export async function planFromDir(
+  dir: string,
+  minReviews: number,
+  minMinority: number,
+  partial?: Partial<RunConfig>,
+  loadCap?: number,
+): Promise<BenchPlan & { reviewers: number; fresh: FreshEstimate }> {
   const config: RunConfig = { ...DEFAULT_CONFIG, ...partial };
-  const histories = reviewerHistories(loadEvents(dir, undefined, loadCap), minReviews, minMinority);
-  return { ...planBench(histories, config), reviewers: histories.size };
+  const events = loadEvents(dir, undefined, loadCap);
+  const histories = reviewerHistories(events, minReviews, minMinority);
+  const fresh = await estimateFreshCost({ histories, allEvents: events, config, cachePath: join(dir, "llm-cache.jsonl") });
+  return { ...planBench(histories, config), reviewers: histories.size, fresh };
 }
