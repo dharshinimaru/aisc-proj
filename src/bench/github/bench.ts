@@ -155,6 +155,7 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
     gate: gateCalibratedBeatsRaw(levels),
     gatePersonal: gatePersonalBeatsPooled(allLevels, pans),
     gatePersonalG: gatePersonalBeatsPooled(allLevels, pans, { levels: PERSONAL_LEVELS, minReviewers: PERSONAL_MIN_REVIEWERS, pair: "g-f" }),
+    gateIntercept: gatePersonalBeatsPooled(allLevels, pans, { levels: PERSONAL_LEVELS, minReviewers: PERSONAL_MIN_REVIEWERS, pair: "g-g0" }),
     perReviewer,
     notes: NOTES(config, minReviews, minMinority),
   };

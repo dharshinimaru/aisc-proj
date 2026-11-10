@@ -162,6 +162,7 @@ describe("report rendering and end-to-end run on fixture data", () => {
     expect(report.gate.verdict).toBe("INCONCLUSIVE"); // 3 reviewers, and no gate levels at 25/50
     expect(report.gatePersonal.verdict).toBe("INCONCLUSIVE");
     expect(report.gatePersonalG.verdict).toBe("INCONCLUSIVE");
+    expect(report.gateIntercept.verdict).toBe("INCONCLUSIVE");
     expect(report.spendUsd).toBeGreaterThan(0);
 
     const json = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
@@ -182,7 +183,8 @@ describe("report rendering and end-to-end run on fixture data", () => {
     expect(md).toContain("## (d) vs (f) pooled-only calibration, paired by reviewer");
     expect(md).toContain("## (g) hierarchical logistic vs (f) pooled-only calibration, paired by reviewer");
     expect(md).toContain("## (d) vs (e) reviewer's own approve rate, paired by reviewer");
-    expect(md).toContain("Personal beats pooled, with (g) (exploratory)");
+    expect(md).toContain("## (g0) pooled logistic map vs (f) pooled isotonic map: which pooled map is better, paired by reviewer");
+    expect(md).toContain("Personal intercept beats pooled logistic, (g) vs (g0) (exploratory)");
     expect(md).toContain("ECE (10 equal-width bins) is secondary");
     expect(md).toContain("Jev is not included");
     expect(md).toBe(renderMarkdown(report));

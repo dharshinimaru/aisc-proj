@@ -41,10 +41,11 @@ export interface PairedVs {
   rightBetterBrier: number;
 }
 
-export type PairKey = "d-a" | "d-e" | "d-f" | "g-f" | "g-g0" | "d-g";
+export type PairKey = "d-a" | "d-e" | "d-f" | "g-f" | "g0-f" | "g-g0" | "d-g";
 export const PAIRS: { key: PairKey; left: PredictorKey; right: PredictorKey; title: string }[] = [
   { key: "d-f", left: "d", right: "f", title: "(d) vs (f) pooled-only calibration" },
   { key: "g-f", left: "g", right: "f", title: "(g) hierarchical logistic vs (f) pooled-only calibration" },
+  { key: "g0-f", left: "g0", right: "f", title: "(g0) pooled logistic map vs (f) pooled isotonic map: which pooled map is better" },
   { key: "g-g0", left: "g", right: "g0", title: "(g) vs (g0): the per-reviewer intercept alone" },
   { key: "d-g", left: "d", right: "g", title: "(d) vs (g) hierarchical logistic" },
   { key: "d-e", left: "d", right: "e", title: "(d) vs (e) reviewer's own approve rate" },
@@ -123,8 +124,10 @@ export interface Report {
   gate: Gate;
   /** Verdict 2: personal beats pooled — (d) vs (f), and does the gap widen with n. The pre-specified one. */
   gatePersonal: Gate;
-  /** Verdict 2 for (g) vs (f). (g) was added after (d)'s result was known, so this one is exploratory. */
+  /** Verdict 2 for (g) vs (f). (g) was added after (d)'s result was known, so this one is exploratory. Not rendered in the markdown. */
   gatePersonalG: Gate;
+  /** Verdict 3: does the per-reviewer intercept itself help, (g) vs (g0). Exploratory (the control was added after the fact). */
+  gateIntercept: Gate;
   perReviewer: ReviewerResult[];
   notes: string[];
 }
@@ -354,9 +357,9 @@ export function renderMarkdown(r: Report): string {
       ? `> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. All primary checkpoints completed; the extended (n ≥ 100) checkpoints are partial.`
       : `> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. Only reviewers whose primary checkpoints completed are included.`, "");
   }
-  gateBlock(L, r.gatePersonal);
-  gateBlock(L, r.gatePersonalG);
   gateBlock(L, r.gate);
+  gateBlock(L, r.gatePersonal);
+  gateBlock(L, r.gateIntercept);
 
   L.push("## Learning curves", "", "The primary metric is per-user **Brier** (a proper scoring rule; lower is better), computed per reviewer on the test window and then averaged. ECE (10 equal-width bins) is secondary: a constant predictor can score a low ECE without knowing anything about the next review. Accuracy is secondary too: with mostly approvals, always-approve already scores high accuracy.", "");
   levelTable(L, r.levels);
