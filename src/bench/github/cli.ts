@@ -73,7 +73,8 @@ const report = await runGithubBench({
   config,
   log: (m) => console.error(m),
 });
-console.log(`Gate: ${report.gate.summary}`);
+console.log(`Personal beats pooled: ${report.gatePersonal.summary}`);
+console.log(`Calibrated beats raw: ${report.gate.summary}`);
 console.log(`Spend: $${report.spendUsd.toFixed(4)} of $${maxCost}${report.truncated ? " (truncated)" : ""}`);
 console.log(`Wrote ${dir}/report.json and ${dir}/report.md`);
 if (report.collected.reviewersEvaluated === 0) {

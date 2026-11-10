@@ -44,9 +44,10 @@ export interface RunConfig {
 
 export const DEFAULT_CONFIG: RunConfig = {
   levels: [0, 10, 25, 50],
+  // Both extended levels use the same bar-(a) reviewers, so they form one balanced panel for the widening test.
   extended: [
-    { n: 100, minReviews: 100, minMinority: 10 }, // bar (b)
-    { n: 200, minReviews: 230, minMinority: 10 }, // bar (a)
+    { n: 100, minReviews: 230, minMinority: 10 },
+    { n: 200, minReviews: 230, minMinority: 10 },
   ],
   testSize: 25,
   contextCap: 100,
@@ -67,7 +68,11 @@ export interface ReviewerRaw {
     {
       a: Prediction[];
       d: Prediction[]; // raw engine+state score, uncalibrated
-      window: { p: number; y: 0 | 1 }[]; // prequential raw scores over the n-window
+      /**
+       * Prequential raw scores over the n-window: p = (d)'s engine+state prompt, pa = (a)'s plain prompt
+       * (identical, and served from cache, whenever no lesson was verified yet), y = 1 if approved.
+       */
+      window: { p: number; pa: number; y: 0 | 1 }[];
     }
   >;
 }
@@ -87,7 +92,7 @@ export interface ReviewerResult {
   testSize: number;
   testApprovalRate: number;
   /** keyed by n */
-  levels: Record<number, { z: Metrics; c: Metrics; a: Metrics; d0: Metrics; d: Metrics }>;
+  levels: Record<number, { z: Metrics; c: Metrics; e: Metrics; a: Metrics; f: Metrics; d0: Metrics; d: Metrics }>;
 }
 
 /** The always-approve baseline: P(approve) = 1 on every test point, no model, no cost. */
@@ -134,6 +139,7 @@ async function computeLevel(
   const d = await mapPool(test, config.concurrency, (e) => predictPersonifyRaw(opts, past, e.pr, reviewer));
   const window = await mapPool(past, config.concurrency, async (e, j) => ({
     p: (await predictPersonifyRaw(opts, past.slice(0, j), e.pr, reviewer)).p,
+    pa: (await predictFrontier(opts, past.slice(0, j), e.pr, reviewer)).p,
     y: (e.label === "approved" ? 1 : 0) as 0 | 1,
   }));
   return { a, d, window };
@@ -153,7 +159,7 @@ export function planRun(histories: Map<string, ReviewEvent[]>, config: RunConfig
     (r) => histories.get(r)!.length >= config.testSize + 1,
   );
   const rows: PlanRow[] = [];
-  const add = (n: number, who: string[]) => rows.push({ n, reviewers: who.length, calls: who.length * (2 * config.testSize + n) });
+  const add = (n: number, who: string[]) => rows.push({ n, reviewers: who.length, calls: who.length * (2 * config.testSize + 2 * n) });
   for (const n of config.levels) add(n, chosen.filter((r) => histories.get(r)!.length - config.testSize >= n));
   for (const x of config.extended) add(x.n, chosen.filter((r) => extendedEligible(histories.get(r)!, config, x)));
   return { chosen, rows };
@@ -236,23 +242,37 @@ export async function collectPredictions(args: {
 
 const key = (user: string): CalibrationKey => ({ user, domain: BENCH_DOMAIN, question_type: "noul" });
 
-export async function evaluate(reviewers: ReviewerRaw[], clock: () => number = () => performance.now()): Promise<ReviewerResult[]> {
+/**
+ * poolLevels: which of the other reviewers' windows feed the pooled prior (each reviewer contributes
+ * their largest window among these levels). Pass the primary levels so the prior — and therefore every
+ * primary number — does not depend on whether extended levels were run.
+ */
+export async function evaluate(
+  reviewers: ReviewerRaw[],
+  clock: () => number = () => performance.now(),
+  poolLevels?: number[],
+): Promise<ReviewerResult[]> {
   const results: ReviewerResult[] = [];
   for (const r of reviewers) {
-    const cal = new HierarchicalCalibrator();
-    // Pooled prior from everyone else's largest window (their own history only, never test points).
+    const cal = new HierarchicalCalibrator(); // (d): pooled prior + per-user correction, on engine+state raw scores
+    const calPooled = new HierarchicalCalibrator(); // (f): pooled prior only, on the plain (a) raw scores
     for (const o of reviewers) {
       if (o.reviewer === r.reviewer) continue;
-      const ns = Object.keys(o.levels).map(Number);
+      const ns = Object.keys(o.levels).map(Number).filter((n) => !poolLevels || poolLevels.includes(n));
       if (ns.length === 0) continue;
-      for (const { p, y } of o.levels[Math.max(...ns)]!.window) await cal.observe(key(o.reviewer), { type: "noul", p }, y === 1);
+      for (const { p, pa, y } of o.levels[Math.max(...ns)]!.window) {
+        await cal.observe(key(o.reviewer), { type: "noul", p }, y === 1);
+        await calPooled.observe(key(o.reviewer), { type: "noul", p: pa }, y === 1);
+      }
     }
     await cal.refitPriors();
+    await calPooled.refitPriors();
 
     const levels: ReviewerResult["levels"] = {};
     for (const [nStr, lv] of Object.entries(r.levels)) {
       const n = Number(nStr);
       const k = key(`${r.reviewer}@${n}`);
+      // (d) learns from this reviewer's n-window; (f) never sees it (its key has no observations → prior only).
       for (const { p, y } of lv.window) await cal.observe(k, { type: "noul", p }, y === 1);
       const t0 = clock();
       const calibrated: Prediction[] = [];
@@ -261,10 +281,20 @@ export async function evaluate(reviewers: ReviewerRaw[], clock: () => number = (
         calibrated.push({ ...raw, p: (answer as { value: number }).value });
       }
       const calMs = (clock() - t0) / Math.max(1, lv.d.length);
+      const pooledOnly: Prediction[] = [];
+      for (const raw of lv.a) {
+        const { answer } = await calPooled.calibrate(k, { type: "noul", p: raw.p });
+        pooledOnly.push({ ...raw, p: (answer as { value: number }).value });
+      }
+      // (e): the reviewer's own Laplace-smoothed approve rate over the same n past reviews (0.5 when n = 0).
+      const ownRate = (lv.window.reduce((s, w) => s + w.y, 0) + 1) / (lv.window.length + 2);
+      const own: Prediction[] = r.y.map(() => ({ p: ownRate, costUsd: 0, latencyMs: 0, parsed: true }));
       levels[n] = {
         z: metricsFor(r.y.map(() => ALWAYS_APPROVE), r.y),
         c: metricsFor(r.baseRate, r.y),
+        e: metricsFor(own, r.y),
         a: metricsFor(lv.a, r.y),
+        f: metricsFor(pooledOnly, r.y),
         d0: metricsFor(lv.d, r.y),
         d: metricsFor(calibrated, r.y, calMs),
       };

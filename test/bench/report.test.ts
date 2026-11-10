@@ -3,55 +3,101 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runGithubBench } from "../../src/bench/github/bench.js";
-import { aggregate, gate, renderMarkdown } from "../../src/bench/github/report.js";
+import { aggregate, gateCalibratedBeatsRaw, gatePersonalBeatsPooled, panels, renderMarkdown } from "../../src/bench/github/report.js";
 import type { Metrics, ReviewerResult } from "../../src/bench/github/runner.js";
 import type { PrRecord } from "../../src/bench/github/types.js";
 import { mockLlm } from "./helpers.js";
 
-const m = (ece: number, brier = 0.2): Metrics => ({ n: 30, accuracy: 0.7, brier, ece, costPerDecision: 0.001, latencyMs: 100, parseFailures: 0 });
-function results(count: number, eceA: number, eceD: number, brierD = 0.2, n = 50): ReviewerResult[] {
+const m = (brier: number, ece = 0.1): Metrics => ({ n: 30, accuracy: 0.7, brier, ece, costPerDecision: 0.001, latencyMs: 100, parseFailures: 0 });
+
+/**
+ * Reviewers with the given levels. Brier of (a) and (f) is base; (d) = base + gap(n) + a tiny per-reviewer jitter
+ * (constant across n, so it spreads the CI without touching slopes). ECE is irrelevant to the gates.
+ */
+function panelResults(count: number, levels: number[], gap: (n: number) => number, { aGap = (n: number) => gap(n) } = {}): ReviewerResult[] {
   return Array.from({ length: count }, (_, i) => {
-    const jitter = (i % 5) * 0.002; // some spread so the bootstrap CI is non-degenerate
-    return {
-      reviewer: `r${i}`,
-      testSize: 30,
-      testApprovalRate: 0.8,
-      levels: { [n]: { z: m(0.4), c: m(0.1), a: m(eceA + jitter), d0: m(eceA), d: m(eceD + jitter, brierD) } },
-    };
+    const jitter = ((i % 5) - 2) * 0.001;
+    const lv: ReviewerResult["levels"] = {};
+    for (const n of levels) {
+      const base = 0.15;
+      lv[n] = { z: m(0.3), c: m(0.14), e: m(0.14), a: m(base - aGap(n) + gap(n) * 0), f: m(base), d0: m(base), d: m(base + gap(n) + jitter) };
+    }
+    return { reviewer: `r${i}`, testSize: 25, testApprovalRate: 0.8, levels: lv };
   });
 }
 
-describe("gate", () => {
+describe("verdict 1: calibrated beats raw ((d) vs (a), Brier primary)", () => {
   const lv = (r: ReviewerResult[], levels = [25, 50]) => aggregate(r, levels);
-  const both = (a: number, d: number, count = 60, brierD = 0.2) => [...results(count, a, d, brierD, 25), ...results(count, a, d, brierD, 50).map((r, i) => ({ ...r, reviewer: `s${i}` }))];
+  // here (a) = base, so gap is d − a
+  const mk = (count: number, gap: number) => panelResults(count, [25, 50], () => gap, { aGap: () => 0 });
 
-  it("PASS when (d) has clearly lower ECE at both gate levels with ≥50 reviewers", () => {
-    expect(gate(lv(both(0.3, 0.1))).verdict).toBe("PASS");
+  it("PASS when (d) has clearly lower Brier than (a) at both gate levels with ≥50 reviewers", () => {
+    expect(gateCalibratedBeatsRaw(lv(mk(60, -0.02))).verdict).toBe("PASS");
   });
-  it("FAIL when (d) is not better on ECE", () => {
-    expect(gate(lv(both(0.1, 0.12))).verdict).toBe("FAIL");
+  it("FAIL when (d) is not better on Brier", () => {
+    expect(gateCalibratedBeatsRaw(lv(mk(60, 0.01))).verdict).toBe("FAIL");
   });
-  it("FAIL when ECE improves but Brier is materially worse", () => {
-    expect(gate(lv(both(0.3, 0.1, 60, 0.25))).verdict).toBe("FAIL");
+  it("does not gate on ECE: a worse ECE with a clearly better Brier still passes", () => {
+    const r = mk(60, -0.02).map((x) => ({ ...x, levels: Object.fromEntries(Object.entries(x.levels).map(([n, l]) => [n, { ...l, d: { ...l.d, ece: 0.5 } }])) }));
+    const g = gateCalibratedBeatsRaw(lv(r));
+    expect(g.verdict).toBe("PASS");
+    expect(g.levels[0]!.detail).toContain("ΔECE");
   });
   it("INCONCLUSIVE when underpowered (<50 reviewers) even if (d) looks better", () => {
-    const g = gate(lv(both(0.3, 0.1, 10)));
+    const g = gateCalibratedBeatsRaw(lv(mk(10, -0.02)));
     expect(g.verdict).toBe("INCONCLUSIVE");
     expect(g.levels.every((l) => l.status === "underpowered")).toBe(true);
   });
-  it("INCONCLUSIVE when a gate level has no reviewers", () => {
-    expect(gate(lv(results(60, 0.3, 0.1, 0.2, 25))).verdict).toBe("INCONCLUSIVE");
+  it("INCONCLUSIVE when a gate level has no reviewers, and with no data at all", () => {
+    expect(gateCalibratedBeatsRaw(lv(panelResults(60, [25], () => -0.02, { aGap: () => 0 }))).verdict).toBe("INCONCLUSIVE");
+    expect(gateCalibratedBeatsRaw([]).verdict).toBe("INCONCLUSIVE");
   });
   it("INCONCLUSIVE when the CI straddles zero", () => {
-    const noisy = results(60, 0.2, 0.2, 0.2, 50).map((r, i) => {
-      const l = r.levels[50]!;
-      return { ...r, levels: { 50: { ...l, d: m(0.2 + (i % 2 ? -0.1 : 0.1005)) } } };
+    const noisy = Array.from({ length: 60 }, (_, i) => {
+      const d = i % 2 ? 0.16 : 0.138; // mean slightly < 0 vs base .15, wide spread
+      return { reviewer: `r${i}`, testSize: 25, testApprovalRate: 0.8, levels: { 25: { z: m(0.3), c: m(0.14), e: m(0.14), a: m(0.15), f: m(0.15), d0: m(0.15), d: m(d) } } };
     });
-    const g = gate(aggregate(noisy, [50]), { gateLevels: [50], minReviewers: 50 });
-    expect(g.verdict).toBe("INCONCLUSIVE");
+    expect(gateCalibratedBeatsRaw(aggregate(noisy, [25]), { gateLevels: [25], minReviewers: 50 }).verdict).toBe("INCONCLUSIVE");
   });
-  it("is INCONCLUSIVE with no data at all", () => {
-    expect(gate([]).verdict).toBe("INCONCLUSIVE");
+});
+
+describe("verdict 2: personal beats pooled ((d) vs (f), and does the gap widen)", () => {
+  const LEVELS = [10, 25, 50, 100, 200];
+  const run = (gap: (n: number) => number, count = 30) => {
+    const r = panelResults(count, LEVELS, gap, { aGap: () => 0 });
+    const lv = aggregate(r, LEVELS);
+    return { r, g: gatePersonalBeatsPooled(lv, panels(r, [[10, 25, 50], LEVELS])), panels: panels(r, [[10, 25, 50], LEVELS]) };
+  };
+
+  it("PASS when (d) beats (f) at 50/100/200 and the gap widens with n", () => {
+    const { g, panels: p } = run((n) => -0.004 * Math.log2(n));
+    expect(g.verdict).toBe("PASS");
+    const big = p.find((x) => x.vs === "f" && x.levels.length === 5)!;
+    expect(big.reviewers).toBe(30);
+    expect(big.slope.mean).toBeCloseTo(-0.004, 6);
+    expect(big.byLevel.map((b) => b.n)).toEqual(LEVELS);
+  });
+  it("INCONCLUSIVE when (d) beats (f) everywhere but the gap is flat", () => {
+    const { g } = run(() => -0.02);
+    expect(g.verdict).toBe("INCONCLUSIVE");
+    expect(g.summary).toContain("not shown to widen");
+    expect(g.clauses[0]).toContain("widens: not shown");
+  });
+  it("FAIL when (d) ≈ (f): the value is in calibration, not personal learning", () => {
+    const { g } = run(() => 0);
+    expect(g.verdict).toBe("FAIL");
+  });
+  it("is INCONCLUSIVE (underpowered) with too few reviewers at the evaluated levels", () => {
+    const { g } = run((n) => -0.004 * Math.log2(n), 10);
+    expect(g.verdict).toBe("INCONCLUSIVE");
+    expect(g.levels.every((l) => l.status === "underpowered")).toBe(true);
+  });
+  it("panels only include reviewers present at every level (balanced), not everyone", () => {
+    const some = panelResults(20, [10, 25, 50], () => -0.01);
+    const fewer = panelResults(12, [10, 25, 50, 100], () => -0.01).map((r, i) => ({ ...r, reviewer: `x${i}` }));
+    const p = panels([...some, ...fewer], [[10, 25, 50], [10, 25, 50, 100]]);
+    const f = p.filter((x) => x.vs === "f");
+    expect(f.map((x) => [x.levels.length, x.reviewers])).toEqual([[3, 32], [4, 12]]);
   });
 });
 
@@ -97,19 +143,27 @@ describe("report rendering and end-to-end run on fixture data", () => {
     });
     expect(report.collected).toMatchObject({ reviewersEligible: 3, reviewersEvaluated: 3, reviewsTotal: 240 });
     expect(report.levels.map((l) => l.n)).toEqual([0, 10, 30]);
-    expect(report.gate.verdict).toBe("INCONCLUSIVE"); // 3 reviewers, and no gate levels at 50/200
+    expect(report.gate.verdict).toBe("INCONCLUSIVE"); // 3 reviewers, and no gate levels at 25/50
+    expect(report.gatePersonal.verdict).toBe("INCONCLUSIVE");
     expect(report.spendUsd).toBeGreaterThan(0);
 
     const json = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
     expect(json.gate.verdict).toBe("INCONCLUSIVE");
+    expect(json.gatePersonal.verdict).toBe("INCONCLUSIVE");
+    expect(json.collected.snapshot).toMatch(/^[0-9a-f]{10}$/);
     expect(json.perReviewer).toHaveLength(3);
     const md = readFileSync(join(dir, "report.md"), "utf8");
-    expect(md).toContain("## Phase 1 gate: **INCONCLUSIVE**");
+    expect(md).toContain("## Verdict: Personal beats pooled — **INCONCLUSIVE**");
+    expect(md).toContain("## Verdict: Calibrated beats raw — **INCONCLUSIVE**");
     
     expect(md).toContain("(d) Personify");
     expect(md).toContain("(z) always-approve (p = 1)");
-    expect(md).toContain("| n past | reviewers | approve rate | predictor | Brier | ECE | cost / decision | latency ms | accuracy (secondary) |");
-    expect(md).toContain("Accuracy is secondary");
+    expect(md).toContain("| n past | reviewers | approve rate | predictor | Brier (primary) | ECE | cost / decision | latency ms | accuracy (secondary) |");
+    expect(md).toContain("(e) reviewer's own approve rate");
+    expect(md).toContain("(f) frontier LLM + pooled calibration only");
+    expect(md).toContain("## (d) vs (f) pooled-only calibration, paired by reviewer");
+    expect(md).toContain("## (d) vs (e) reviewer's own approve rate, paired by reviewer");
+    expect(md).toContain("ECE (10 equal-width bins) is secondary");
     expect(md).toContain("Jev is not included");
     expect(md).toBe(renderMarkdown(report));
 

@@ -122,6 +122,70 @@ describe("runner", () => {
     expect(m.brier).toBeCloseTo(0.01);
   });
 
+  describe("(e) own approve rate and (f) pooled-only calibration", () => {
+    const collect = async () => {
+      const { llm } = mockLlm(() => '{"p_approve": 0.95}');
+      const m = meteredLlm(llm, { maxCostUsd: 100 });
+      return (await collectPredictions({ histories, allEvents, llm: m, config: cfg })).reviewers;
+    };
+    const tick = () => 0;
+
+    it("(e) is the reviewer's Laplace-smoothed approve rate over exactly the n past reviews (0.5 at n = 0)", async () => {
+      const raws = await collect();
+      const res = await evaluate(raws, tick);
+      const r1 = raws.find((r) => r.reviewer === "r1")!;
+      const past30 = r1.levels[30]!.window;
+      const expected = (past30.reduce((s, w) => s + w.y, 0) + 1) / (past30.length + 2);
+      const got = res.find((r) => r.reviewer === "r1")!.levels;
+      // constant predictor: Brier is a function of the test labels only
+      const y = r1.y;
+      const brier = y.reduce((s, v) => s + (expected - v) ** 2, 0) / y.length;
+      expect(got[30]!.e.brier).toBeCloseTo(brier, 10);
+      const b0 = y.reduce((s, v) => s + (0.5 - v) ** 2, 0) / y.length;
+      expect(got[0]!.e.brier).toBeCloseTo(b0, 10);
+    });
+
+    it("(f) never sees the reviewer's own outcomes: flipping their window labels changes (d) but not (f)", async () => {
+      const raws = await collect();
+      const before = await evaluate(raws, tick);
+      const flipped = raws.map((r) =>
+        r.reviewer === "r1"
+          ? { ...r, levels: { ...r.levels, 30: { ...r.levels[30]!, window: r.levels[30]!.window.map((w) => ({ ...w, y: (1 - w.y) as 0 | 1 })) } } }
+          : r,
+      );
+      const after = await evaluate(flipped, tick);
+      const b = before.find((r) => r.reviewer === "r1")!.levels[30]!;
+      const a = after.find((r) => r.reviewer === "r1")!.levels[30]!;
+      expect(a.f).toEqual(b.f);
+      expect(a.d.brier).not.toBeCloseTo(b.d.brier, 6);
+      // …and with only the pooled prior (f) equals the personal (d) at n = 0, where no outcomes exist
+      expect(before.find((r) => r.reviewer === "r2")!.levels[0]!.f.brier).toBeCloseTo(before.find((r) => r.reviewer === "r2")!.levels[0]!.d.brier, 10);
+    });
+
+    it("poolLevels pins the prior to the chosen windows, so extra levels cannot move primary numbers", async () => {
+      // Others' level-10 windows say "always rejected", their level-30 windows say "always approved", same raw score 0.9.
+      const pred = (p: number) => ({ p, costUsd: 0, latencyMs: 0, parsed: true });
+      const win = (n: number, y: 0 | 1) => Array.from({ length: n }, () => ({ p: 0.9, pa: 0.9, y }));
+      const mkRev = (name: string, windowed: boolean): import("../../src/bench/github/runner.js").ReviewerRaw => ({
+        reviewer: name,
+        historyLen: 40,
+        y: [1, 1],
+        repos: ["o/r", "o/r"],
+        baseRate: [pred(0.5), pred(0.5)],
+        levels: {
+          10: { a: [pred(0.9), pred(0.9)], d: [pred(0.9), pred(0.9)], window: windowed ? win(10, 0) : [] },
+          30: { a: [pred(0.9), pred(0.9)], d: [pred(0.9), pred(0.9)], window: windowed ? win(30, 1) : [] },
+        },
+      });
+      const raws = [mkRev("target", false), mkRev("o1", true), mkRev("o2", true), mkRev("o3", true)];
+      const t = (res: Awaited<ReturnType<typeof evaluate>>) => res.find((r) => r.reviewer === "target")!.levels[10]!.d.brier;
+      const bigPool = await evaluate(raws, () => 0); // others' largest window (30, all approved) → prior pushes 0.9 up
+      const pinned = await evaluate(raws, () => 0, [10]); // others' level-10 windows (all rejected) → prior pushes 0.9 down
+      expect(t(bigPool)).toBeLessThan(0.05);
+      expect(t(pinned)).toBeGreaterThan(0.8);
+    });
+  });
+
   describe("extended checkpoints", () => {
     // r1..r5 have 60 reviews; give r1 and r2 enough not_approved to meet the extended bar.
     const ext = { n: 40, minReviews: 50, minMinority: 10 };
@@ -134,7 +198,7 @@ describe("runner", () => {
       expect(planRun(hist, strict).rows.find((r) => r.n === 40)!.reviewers).toBe(0);
       const rows = planRun(hist, extCfg).rows;
       expect(rows.map((r) => [r.n, r.reviewers])).toEqual([[0, 5], [10, 5], [40, 5]]);
-      expect(rows.find((r) => r.n === 40)!.calls).toBe(5 * (2 * 10 + 40));
+      expect(rows.find((r) => r.n === 40)!.calls).toBe(5 * (2 * 10 + 2 * 40));
     });
 
     it("a reviewer lacking history for n is not planned for it (60 − 10 test = 50 ≥ 40; but not 51)", () => {

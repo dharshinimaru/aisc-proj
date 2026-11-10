@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { loadEvents, reviewerHistories } from "./dataset.js";
 import { meteredLlm, type BenchLlm } from "./llm.js";
 import { PRICES } from "./llm.js";
-import { aggregate, gate, writeReport, type Report } from "./report.js";
+import { createHash } from "node:crypto";
+import { aggregate, gateCalibratedBeatsRaw, gatePersonalBeatsPooled, panels, writeReport, type Report } from "./report.js";
 import { collectPredictions, evaluate, planRun, DEFAULT_CONFIG, type PlanRow, type RunConfig } from "./runner.js";
 import type { ReviewEvent } from "./types.js";
 
@@ -25,17 +26,18 @@ export interface BenchOptions {
 }
 
 export const NOTES = (c: RunConfig, minReviews: number, minMinority: number): string[] => [
-  "**Jev is not included**: the spec's other baseline needs Jev API access, which we don't have. Add it as a fourth predictor on the same test points if access arrives.",
-  `Label per (reviewer, PR): **not_approved** = CHANGES_REQUESTED, or a COMMENTED review with ≥ 1 substantive comment followed by new author commits before the reviewer approves; **approved** = APPROVED with no later CHANGES_REQUESTED from that reviewer. Approved-then-requested and comment-only PRs are dropped. Bots and self-reviews excluded. PR features are read as the PR stands at collection time (size may have grown after the review). Reviewers' labels come only from the repos in the scan, up to ~1,200 most recent PRs per repo (some repos deeper).`,
-  `Split: per reviewer, the last ${c.testSize} labelled reviews are the test window (identical for every predictor and every n); checkpoint n gives each predictor the n reviews immediately before the window. Chronological only; no shuffling. With a ${c.testSize}-review window a reviewer reaches n only if they have ≥ n + ${c.testSize} reviews, so reviewer counts shrink as n grows (shown per row).`,
-  `Eligible reviewers: ≥ ${minReviews} labelled reviews and ≥ ${minMinority} not_approved (an always-approve reviewer cannot be calibrated or scored meaningfully). Extended checkpoints: ${c.extended.map((x) => `n=${x.n} only for reviewers with ≥ ${x.minReviews} reviews and ≥ ${x.minMinority} not_approved`).join("; ") || "none"}.`,
-  "**The gate was changed from the earlier design.** It is judged at n = 25 and n = 50 (the checkpoints enough reviewers reach); n = 100/200 have too few reviewers to gate on and are informational.",
-  "Always-approve (z) predicts P(approve) = 1; it is the accuracy baseline and shows how little accuracy discriminates when most labels are approvals. Its Brier/ECE are deliberately harsh (it is never calibrated).",
-  `(c) per-repo base rate: Laplace-smoothed approve rate of the repo over all collected reviewers' reviews strictly before the test window; it does not use the reviewer's history, so it is flat in n.`,
-  `(a) and (d) use the same engine prompt and the same model (\`${c.model}\`); each prompt carries at most the ${c.contextCap} most recent past reviews (so (a) gains nothing from n above ${c.contextCap}, while (d) can still use the extra outcomes via calibration and lessons — this favours (d) at n = 200).`,
-  "(d) = (a)'s prompt + verified lessons (support ≥ 3, contradictions ≤ ⅓ of support, precision ≥ 0.10 above the reviewer's base rate; mined only from the n past reviews) → raw score → HierarchicalCalibrator. The pooled prior is fit on the *other* reviewers' largest windows (leave-one-reviewer-out; those windows can post-date this reviewer's test period, which we accept because the prior only learns how model confidence maps to outcomes); the user correction is fit on this reviewer's n-window, scored prequentially. At n=0 (d) is the pooled prior alone. (d′) shows engine+state without calibration to separate the two effects.",
-  "Per-reviewer ECE uses 10 equal-width bins on a small test window, so it is noisy and biased upward in absolute terms; the gate therefore compares paired differences across reviewers with a bootstrap CI rather than reading absolute ECE. Reviewers' test windows contain few not_approved labels, so many per-reviewer scores are driven by a handful of events.",
-  "Cost and latency per decision cover the LLM call at test time (+ calibration, negligible). Calibration warm-up calls over the n-window are billed to total spend but not to per-decision cost. Cached responses report their original tokens/latency; only fresh calls count toward spend.",
+  "**Jev is not included**: the spec's other baseline needs Jev API access, which we don't have. Add it as another predictor on the same test points if access arrives.",
+  `Label per (reviewer, PR): **not_approved** = CHANGES_REQUESTED, or a COMMENTED review with ≥ 1 substantive comment followed by new author commits before the reviewer approves; **approved** = APPROVED with no later CHANGES_REQUESTED from that reviewer. Approved-then-requested and comment-only PRs are dropped. Bots and self-reviews excluded. PR features are read as the PR stands at collection time (size may have grown after the review). Labels come only from the repos in the scan.`,
+  `Split: per reviewer, the last ${c.testSize} labelled reviews are the test window (identical for every predictor and every n); checkpoint n gives each predictor the n reviews immediately before the window. Chronological only; no shuffling. A reviewer reaches n only with ≥ n + ${c.testSize} reviews, so reviewer counts shrink as n grows (shown per row).`,
+  `Eligible reviewers: ≥ ${minReviews} labelled reviews and ≥ ${minMinority} not_approved. Extended checkpoints: ${c.extended.map((x) => `n=${x.n} for reviewers with ≥ ${x.minReviews} reviews and ≥ ${x.minMinority} not_approved`).join("; ") || "none"}.`,
+  "**Predictors.** (z) always-approve, P = 1. (c) Laplace-smoothed per-repo approve rate over all collected reviewers' reviews before the test window; flat in n. (e) the reviewer's own Laplace-smoothed approve rate over the same n past reviews (0.5 at n = 0). (a) the frontier LLM with the n past reviews in context. (f) (a)'s exact scores passed through the *pooled* calibration prior only: no per-user correction, no lessons, never sees this reviewer's outcomes. (d) Personify: (a)'s prompt plus verified lessons → raw score → pooled prior + per-user correction fit on the n-window. (d′) is (d) before calibration.",
+  "**What (d) − (f) isolates**: everything personal, i.e. the verified lessons in the prompt plus the per-user calibration correction. (f) − (a) isolates the pooled calibration. (d) − (a) is the sum.",
+  `(a), (d) and (f) use the same model (\`${c.model}\`); each prompt carries at most the ${c.contextCap} most recent past reviews, so at n above ${c.contextCap} (a)/(f) cannot use extra history while (d) can use the extra outcomes via calibration and lessons.`,
+  "Lessons: support ≥ 3, contradictions ≤ ⅓ of support, precision ≥ 0.10 above the reviewer's base rate, mined only from the n past reviews.",
+  "Pooled prior: each *other* reviewer contributes their largest window among the primary levels (leave-one-reviewer-out), so primary results do not depend on whether extended levels were run. Those windows can post-date this reviewer's test period; accepted because the prior only learns how model confidence maps to outcomes. (f)'s prior is fit on plain (a)-style scores, (d)'s on engine+state scores, so each is calibrated on its own kind of raw score. At n = 0, (d) and (f) are the pooled prior alone.",
+  "**Brier is the primary metric** (a proper scoring rule). Per-reviewer ECE uses 10 equal-width bins on a small test window, is noisy and biased upward, and a constant predictor can score low on it, so it is secondary and not gated. Test windows hold few not_approved labels, so individual reviewer scores are driven by a handful of events; the gates compare paired differences across reviewers with bootstrap CIs.",
+  "Balanced panels hold the same reviewers at every level, so the widening test is not an artefact of which reviewers reach which n.",
+  "Cost and latency per decision cover the LLM call at test time (+ calibration, negligible). Window warm-up calls are billed to total spend, not to per-decision cost. Cached responses report their original tokens/latency; only fresh calls count toward spend.",
   "Budget overshoot is bounded by `concurrency` in-flight calls.",
 ];
 
@@ -55,8 +57,9 @@ export function estimateCost(rows: PlanRow[], config: RunConfig): number {
     const ctxTest = Math.min(r.n, config.contextCap);
     let winTokens = 0;
     for (let j = 0; j < r.n; j++) winTokens += tokensFor(Math.min(j, config.contextCap));
-    const tokens = testCalls * tokensFor(ctxTest) + r.reviewers * winTokens;
-    usd += (tokens * price.in + r.reviewers * (2 * config.testSize + r.n) * 20 * price.out) / 1e6;
+    // (a)-style window calls (for (f)) add roughly half again wherever a lesson was already verified; the rest hit the cache.
+    const tokens = testCalls * tokensFor(ctxTest) + r.reviewers * winTokens * 1.5;
+    usd += (tokens * price.in + r.reviewers * (2 * config.testSize + 1.5 * r.n) * 20 * price.out) / 1e6;
   }
   return usd;
 }
@@ -78,9 +81,19 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
   const plan = planBench(histories, config);
   log(`plan: ${plan.rows.map((r) => `n=${r.n}: ${r.reviewers} reviewers`).join("; ")}; estimated cost ≈ $${plan.estimatedUsd.toFixed(2)} (budget $${opts.maxCostUsd})`);
   const pass1 = await collectPredictions({ histories, allEvents: events, llm, config, log });
-  const perReviewer = await evaluate(pass1.reviewers);
+  const perReviewer = await evaluate(pass1.reviewers, undefined, config.levels);
   const levels = aggregate(perReviewer, config.levels);
   const extendedLevels = aggregate(perReviewer, config.extended.map((x) => x.n));
+  const chain: number[] = [];
+  const chains: number[][] = [];
+  for (const n of [...config.levels, ...config.extended.map((x) => x.n)].filter((n) => n >= 10).sort((a, b) => a - b)) {
+    if (!chain.includes(n)) chain.push(n);
+    if (chain.length >= 3) chains.push([...chain]);
+  }
+  const allLevels = [...levels, ...extendedLevels];
+  const pans = panels(perReviewer, chains);
+  const prs = new Set(events.map((e) => `${e.pr.repo}#${e.pr.number}`));
+  const snapshot = createHash("sha256").update([...prs].sort().join("\n")).digest("hex").slice(0, 10);
   const bar = (r: number, m: number) => reviewerHistories(events, r, m).size;
 
   const report: Report = {
@@ -93,6 +106,7 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
       reviewsTotal: events.length,
       bars: { a: bar(230, 10), b: bar(100, 10), c: bar(50, 5) },
       loadCap: opts.loadCap ?? null,
+      snapshot,
     },
     spendUsd: llm.spent,
     llmCalls: { ...llm.calls },
@@ -101,7 +115,9 @@ export async function runGithubBench(opts: BenchOptions): Promise<Report> {
     ...(pass1.truncatedReason ? { truncatedReason: pass1.truncatedReason } : {}),
     levels,
     extendedLevels,
-    gate: gate(levels),
+    panels: pans,
+    gate: gateCalibratedBeatsRaw(levels),
+    gatePersonal: gatePersonalBeatsPooled(allLevels, pans),
     perReviewer,
     notes: NOTES(config, minReviews, minMinority),
   };

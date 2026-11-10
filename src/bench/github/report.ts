@@ -1,17 +1,19 @@
-/** Aggregation, the Phase 1 gate verdict, and report rendering. */
+/** Aggregation, the two Phase 1 verdicts, and report rendering. Brier is the primary metric; ECE is secondary. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Metrics, ReviewerResult, RunConfig } from "./runner.js";
 import { bootstrapMeanCI, mean } from "./stats.js";
 
-export type PredictorKey = "z" | "c" | "a" | "d0" | "d";
-export const PREDICTOR_ORDER: PredictorKey[] = ["z", "c", "a", "d0", "d"];
+export type PredictorKey = "z" | "c" | "e" | "a" | "f" | "d0" | "d";
+export const PREDICTOR_ORDER: PredictorKey[] = ["z", "c", "e", "a", "f", "d0", "d"];
 export const PREDICTOR_LABEL: Record<PredictorKey, string> = {
   z: "(z) always-approve (p = 1)",
   c: "(c) per-repo base rate",
+  e: "(e) reviewer's own approve rate, last n reviews",
   a: "(a) frontier LLM + history",
-  d0: "(d′) Personify engine + verified state, uncalibrated",
-  d: "(d) Personify: engine + state + per-user calibration",
+  f: "(f) frontier LLM + pooled calibration only",
+  d0: "(d′) engine + verified state, uncalibrated",
+  d: "(d) Personify: engine + state + pooled prior + per-user calibration",
 };
 
 export interface Agg {
@@ -29,18 +31,36 @@ export interface Paired {
   hi: number;
 }
 
+/** (d) minus another predictor, paired by reviewer. Negative = Personify better. */
+export interface PairedVs {
+  brier: Paired;
+  ece: Paired;
+  dBetterBrier: number;
+  otherBetterBrier: number;
+}
+
+export type VsKey = "a" | "e" | "f";
+
 export interface LevelReport {
   n: number;
   reviewers: number;
   /** Mean share of test points labelled approved: what always-approve scores as accuracy. */
   approveRate: number;
   predictors: Record<PredictorKey, Agg>;
-  /** (d) minus (a), per reviewer, then averaged. Negative = Personify better. */
-  eceDiff: Paired;
-  brierDiff: Paired;
-  /** reviewers where (d) has strictly lower ECE / higher ECE than (a) */
-  dWinsEce: number;
-  aWinsEce: number;
+  vs: Record<VsKey, PairedVs>;
+}
+
+/**
+ * Balanced panel: reviewers who have *every* level in `levels`, so the same people are compared across n.
+ * `slope` is the per-reviewer least-squares slope of Δ Brier (d − other) on log2(n) over levels ≥ 10,
+ * averaged over reviewers with a bootstrap CI. A negative slope means (d)'s advantage grows with n.
+ */
+export interface PanelReport {
+  vs: VsKey;
+  levels: number[];
+  reviewers: number;
+  byLevel: { n: number; brier: Paired }[];
+  slope: Paired;
 }
 
 export type GateStatus = "pass" | "fail" | "inconclusive" | "underpowered";
@@ -51,45 +71,54 @@ export interface GateLevel {
   detail: string;
 }
 export interface Gate {
+  name: string;
   verdict: "PASS" | "FAIL" | "INCONCLUSIVE";
   question: string;
   rule: string;
   levels: GateLevel[];
+  /** extra clauses beyond the per-level checks (e.g. "gap widens") */
+  clauses: string[];
   summary: string;
 }
 
 export interface Report {
   generatedAt: string;
-  /** Set on interim reports (e.g. extended checkpoints still running); shown as a banner. */
+  /** Set on interim reports; shown as a banner. */
   interim?: string;
   config: RunConfig & { maxCostUsd: number };
   collected: {
     reviewersEligible: number;
     reviewersEvaluated: number;
     reviewsTotal: number;
-    /** Reviewers meeting each bar, over the cached data: (a) ≥230 & ≥10, (b) ≥100 & ≥10, (c) ≥50 & ≥5 (reviews & not_approved). */
+    /** Reviewers meeting each bar over the data used: (a) ≥230 & ≥10, (b) ≥100 & ≥10, (c) ≥50 & ≥5 (reviews & not_approved). */
     bars: { a: number; b: number; c: number };
     /** First N unique PRs used per repo file (a pinned snapshot), or null for everything cached. */
     loadCap: number | null;
+    /** Short hash of the per-repo PR numbers used, to tell snapshots apart. */
+    snapshot?: string;
   };
   spendUsd: number;
   llmCalls: { fresh: number; cached: number };
   truncated: boolean;
-  /** Budget ran out after every primary checkpoint finished; only extended ones are partial. */
   truncatedExtendedOnly: boolean;
   truncatedReason?: string;
-  /** Primary checkpoints: every eligible reviewer with enough history. The gate reads these. */
+  /** Primary checkpoints: every eligible reviewer with enough history. */
   levels: LevelReport[];
-  /** Extended checkpoints: bar-(a)/(b) subsets only, reported separately and not part of the gate. */
+  /** Extended checkpoints: the bar-(a) subset only. */
   extendedLevels: LevelReport[];
+  panels: PanelReport[];
+  /** Verdict 1: calibrated beats raw — (d) vs (a), the spec gate. */
   gate: Gate;
+  /** Verdict 2: personal beats pooled — (d) vs (f), and does the gap widen with n. */
+  gatePersonal: Gate;
   perReviewer: ReviewerResult[];
   notes: string[];
 }
 
 export const GATE_LEVELS = [25, 50];
 export const GATE_MIN_REVIEWERS = 50;
-export const BRIER_TOLERANCE = 0.002;
+export const PERSONAL_LEVELS = [50, 100, 200];
+export const PERSONAL_MIN_REVIEWERS = 25;
 
 const aggOf = (ms: Metrics[]): Agg => ({
   accuracy: mean(ms.map((m) => m.accuracy)),
@@ -102,49 +131,80 @@ const aggOf = (ms: Metrics[]): Agg => ({
 
 const paired = (diffs: number[]): Paired => ({ mean: mean(diffs), ...bootstrapMeanCI(diffs) });
 
+function pairedVs(rows: ReviewerResult[], n: number, other: VsKey): PairedVs {
+  const bd = rows.map((r) => r.levels[n]!.d.brier - r.levels[n]![other].brier);
+  const ed = rows.map((r) => r.levels[n]!.d.ece - r.levels[n]![other].ece);
+  return {
+    brier: paired(bd),
+    ece: paired(ed),
+    dBetterBrier: bd.filter((x) => x < 0).length,
+    otherBetterBrier: bd.filter((x) => x > 0).length,
+  };
+}
+
 export function aggregate(results: ReviewerResult[], levels: number[]): LevelReport[] {
   const out: LevelReport[] = [];
   for (const n of levels) {
     const rows = results.filter((r) => r.levels[n]);
     if (rows.length === 0) continue;
     const at = (r: ReviewerResult) => r.levels[n]!;
-    const eceDiffs = rows.map((r) => at(r).d.ece - at(r).a.ece);
     out.push({
       n,
       reviewers: rows.length,
       approveRate: mean(rows.map((r) => r.testApprovalRate)),
-      predictors: {
-        z: aggOf(rows.map((r) => at(r).z)),
-        c: aggOf(rows.map((r) => at(r).c)),
-        a: aggOf(rows.map((r) => at(r).a)),
-        d0: aggOf(rows.map((r) => at(r).d0)),
-        d: aggOf(rows.map((r) => at(r).d)),
-      },
-      eceDiff: paired(eceDiffs),
-      brierDiff: paired(rows.map((r) => at(r).d.brier - at(r).a.brier)),
-      dWinsEce: eceDiffs.filter((x) => x < 0).length,
-      aWinsEce: eceDiffs.filter((x) => x > 0).length,
+      predictors: Object.fromEntries(PREDICTOR_ORDER.map((k) => [k, aggOf(rows.map((r) => at(r)[k]))])) as Record<PredictorKey, Agg>,
+      vs: { a: pairedVs(rows, n, "a"), e: pairedVs(rows, n, "e"), f: pairedVs(rows, n, "f") },
     });
   }
   return out;
 }
 
+function olsSlope(xs: number[], ys: number[]): number {
+  const mx = mean(xs);
+  const my = mean(ys);
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < xs.length; i++) {
+    num += (xs[i]! - mx) * (ys[i]! - my);
+    den += (xs[i]! - mx) ** 2;
+  }
+  return den === 0 ? 0 : num / den;
+}
+
+/** Panels of reviewers present at every level of the chain, for (d) vs (f) and (d) vs (a). */
+export function panels(results: ReviewerResult[], levelChains: number[][], minReviewers = 10): PanelReport[] {
+  const out: PanelReport[] = [];
+  for (const vs of ["f", "a"] as VsKey[]) {
+    for (const chain of levelChains) {
+      const rows = results.filter((r) => chain.every((n) => r.levels[n]));
+      if (rows.length < minReviewers) continue;
+      const delta = (r: ReviewerResult, n: number) => r.levels[n]!.d.brier - r.levels[n]![vs].brier;
+      const trend = chain.filter((n) => n >= 10);
+      const slopes = rows.map((r) => olsSlope(trend.map((n) => Math.log2(n)), trend.map((n) => delta(r, n))));
+      out.push({
+        vs,
+        levels: chain,
+        reviewers: rows.length,
+        byLevel: chain.map((n) => ({ n, brier: paired(rows.map((r) => delta(r, n))) })),
+        slope: paired(slopes),
+      });
+    }
+  }
+  return out;
+}
+
+// ── Verdicts ────────────────────────────────────────────────────────
+
+const f4 = (x: number) => (Number.isFinite(x) ? x.toFixed(4) : "–");
+
 /**
- * Phase 1 gate: does Personify (d) beat the frontier LLM given the same history (a), on per-user calibration?
- *
- * Evaluated at n = 25 and n = 50 past outcomes (n = 0 and 10 are warm-up; n = 100 and 200 are reported
- * separately for the small bar-(a)/(b) subsets and are too few reviewers to gate on).
- * A level PASSES when mean per-reviewer ECE(d) − ECE(a) < 0 with the 95% paired-bootstrap CI
- * (resampling reviewers) entirely below 0, and Brier(d) is not worse than Brier(a) by more than 0.002.
- * It FAILS when the mean ECE difference is ≥ 0, or Brier is worse by more than the tolerance.
- * Fewer than 50 reviewers at a level → UNDERPOWERED (Phase 1 DoD requires ≥ 50 reviewers).
- * Overall: any FAIL → FAIL; all PASS → PASS; otherwise INCONCLUSIVE.
+ * Verdict 1, "calibrated beats raw" (the original spec gate): (d) vs (a) on Brier, the primary metric
+ * (a proper scoring rule). At n ∈ {25, 50}: mean ΔBrier(d − a) < 0 with 95% bootstrap CI upper bound < 0, and ≥ 50
+ * reviewers. Any level with mean ΔBrier ≥ 0 → FAIL; all passing → PASS; else INCONCLUSIVE. ΔECE is shown, not gated.
  */
-export function gate(levels: LevelReport[], opts = { gateLevels: GATE_LEVELS, minReviewers: GATE_MIN_REVIEWERS }): Gate {
-  const question = "Does Personify (d) beat a frontier LLM given the same history (a) on per-user calibration?";
-  const rule =
-    `At n ∈ {${opts.gateLevels.join(", ")}}: mean per-reviewer ECE(d) − ECE(a) < 0 with 95% bootstrap CI upper bound < 0, ` +
-    `and Brier(d) − Brier(a) ≤ ${BRIER_TOLERANCE}; ≥ ${opts.minReviewers} reviewers per level. Any level failing → FAIL; all passing → PASS; else INCONCLUSIVE.`;
+export function gateCalibratedBeatsRaw(levels: LevelReport[], opts = { gateLevels: GATE_LEVELS, minReviewers: GATE_MIN_REVIEWERS }): Gate {
+  const question = "Calibrated beats raw: does Personify (d) beat the frontier LLM given the same history (a)?";
+  const rule = `At n ∈ {${opts.gateLevels.join(", ")}}: mean ΔBrier(d − a) < 0 with 95% bootstrap CI upper bound < 0; ≥ ${opts.minReviewers} reviewers per level. ΔECE is reported but not gated. Any level with mean ΔBrier ≥ 0 → FAIL; all passing → PASS; else INCONCLUSIVE.`;
   const gl: GateLevel[] = [];
   for (const n of opts.gateLevels) {
     const l = levels.find((x) => x.n === n);
@@ -152,28 +212,76 @@ export function gate(levels: LevelReport[], opts = { gateLevels: GATE_LEVELS, mi
       gl.push({ n, status: "underpowered", reviewers: 0, detail: "no reviewers reached this level" });
       continue;
     }
-    const d = `ΔECE ${l.eceDiff.mean.toFixed(4)} [${l.eceDiff.lo.toFixed(4)}, ${l.eceDiff.hi.toFixed(4)}], ΔBrier ${l.brierDiff.mean.toFixed(4)}, (d) lower ECE for ${l.dWinsEce}/${l.reviewers} reviewers`;
-    let status: GateStatus;
-    if (l.eceDiff.mean >= 0 || l.brierDiff.mean > BRIER_TOLERANCE) status = "fail";
-    else if (l.reviewers < opts.minReviewers) status = "underpowered";
-    else if (l.eceDiff.hi < 0) status = "pass";
-    else status = "inconclusive";
-    gl.push({ n, status, reviewers: l.reviewers, detail: d });
+    const v = l.vs.a;
+    const detail = `ΔBrier ${f4(v.brier.mean)} [${f4(v.brier.lo)}, ${f4(v.brier.hi)}], ΔECE ${f4(v.ece.mean)} [${f4(v.ece.lo)}, ${f4(v.ece.hi)}], (d) better on Brier for ${v.dBetterBrier}/${l.reviewers}`;
+    const status: GateStatus =
+      v.brier.mean >= 0 ? "fail" : l.reviewers < opts.minReviewers ? "underpowered" : v.brier.hi < 0 ? "pass" : "inconclusive";
+    gl.push({ n, status, reviewers: l.reviewers, detail });
   }
+  return finish("Calibrated beats raw", question, rule, gl, []);
+}
+
+/**
+ * Verdict 2, "personal beats pooled" — the claim that matters: does per-user learning (lessons + per-user
+ * calibration) add anything over pooled calibration alone, (d) vs (f)?
+ *   beats : at each level n ∈ {50, 100, 200} with ≥ 25 reviewers, mean ΔBrier(d − f) < 0 with CI upper bound < 0
+ *   widens: on the largest balanced panel (same reviewers at every level) with ≥ 25 reviewers, the mean per-reviewer
+ *           slope of ΔBrier on log2(n) is < 0 with CI upper bound < 0
+ * PASS = beats at every evaluated level AND widens. FAIL = no evaluated level shows (d) better than (f)
+ * (every CI includes 0 or favours (f)): the value is in calibration, not personal learning.
+ * Anything in between → INCONCLUSIVE, with the clause that failed named.
+ */
+export function gatePersonalBeatsPooled(
+  all: LevelReport[],
+  pans: PanelReport[],
+  opts = { levels: PERSONAL_LEVELS, minReviewers: PERSONAL_MIN_REVIEWERS },
+): Gate {
+  const question = "Personal beats pooled: does per-user learning (d) beat pooled-only calibration (f), and does the gap widen with n?";
+  const rule = `Beats: at each n ∈ {${opts.levels.join(", ")}} with ≥ ${opts.minReviewers} reviewers, mean ΔBrier(d − f) < 0 with 95% CI upper bound < 0. Widens: on the largest balanced panel with ≥ ${opts.minReviewers} reviewers, the mean per-reviewer slope of ΔBrier on log2(n) (levels ≥ 10) is < 0 with CI upper bound < 0. PASS = both; FAIL = no evaluated level shows (d) better than (f); else INCONCLUSIVE.`;
+  const gl: GateLevel[] = [];
+  for (const n of opts.levels) {
+    const l = all.find((x) => x.n === n);
+    if (!l || l.reviewers < opts.minReviewers) {
+      gl.push({ n, status: "underpowered", reviewers: l?.reviewers ?? 0, detail: l ? `only ${l.reviewers} reviewers` : "no reviewers reached this level" });
+      continue;
+    }
+    const v = l.vs.f;
+    const detail = `ΔBrier ${f4(v.brier.mean)} [${f4(v.brier.lo)}, ${f4(v.brier.hi)}], ΔECE ${f4(v.ece.mean)} [${f4(v.ece.lo)}, ${f4(v.ece.hi)}], (d) better on Brier for ${v.dBetterBrier}/${l.reviewers}`;
+    gl.push({ n, status: v.brier.hi < 0 ? "pass" : v.brier.lo > 0 ? "fail" : "inconclusive", reviewers: l.reviewers, detail });
+  }
+  const clauses: string[] = [];
+  const panel = pans.filter((p) => p.vs === "f" && p.reviewers >= opts.minReviewers).sort((a, b) => b.levels.length - a.levels.length)[0];
+  let widens: boolean | null = null;
+  if (panel) {
+    widens = panel.slope.hi < 0;
+    clauses.push(
+      `widens: ${widens ? "yes" : "not shown"} — balanced panel of ${panel.reviewers} reviewers over n = ${panel.levels.join("/")}: ΔBrier(d − f) by n ${panel.byLevel.map((b) => `${b.n}: ${f4(b.brier.mean)}`).join(", ")}; slope per doubling of n ${f4(panel.slope.mean)} [${f4(panel.slope.lo)}, ${f4(panel.slope.hi)}]`,
+    );
+  } else clauses.push("widens: no balanced panel with enough reviewers");
+  const evaluated = gl.filter((g) => g.status !== "underpowered");
+  const beatsAll = evaluated.length > 0 && evaluated.every((g) => g.status === "pass");
+  const anyBetter = evaluated.some((g) => g.status === "pass");
+  const verdict: Gate["verdict"] = beatsAll && widens === true ? "PASS" : !anyBetter && evaluated.length > 0 && widens !== true ? "FAIL" : "INCONCLUSIVE";
+  const why = verdict === "INCONCLUSIVE" ? ` (${beatsAll ? "beats pooled but the gap is not shown to widen" : anyBetter ? "beats pooled at some levels only" : "underpowered"})` : "";
+  return finish("Personal beats pooled", question, rule, gl, clauses, verdict, why);
+}
+
+function finish(name: string, question: string, rule: string, gl: GateLevel[], clauses: string[], forced?: Gate["verdict"], why = ""): Gate {
   const anyFail = gl.some((g) => g.status === "fail");
   const allPass = gl.length > 0 && gl.every((g) => g.status === "pass");
-  const verdict = anyFail ? "FAIL" : allPass ? "PASS" : "INCONCLUSIVE";
-  const why = gl.map((g) => `n=${g.n}: ${g.status} (${g.reviewers} reviewers)`).join("; ");
-  return { verdict, question, rule, levels: gl, summary: `${verdict} — ${why}` };
+  const verdict = forced ?? (anyFail ? "FAIL" : allPass ? "PASS" : "INCONCLUSIVE");
+  const parts = gl.map((g) => `n=${g.n}: ${g.status} (${g.reviewers} reviewers)`).join("; ");
+  return { name, verdict, question, rule, levels: gl, clauses, summary: `${verdict}${why} — ${parts}` };
 }
 
 // ── Rendering ───────────────────────────────────────────────────────
 
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : "–");
 const usd = (x: number) => (x === 0 ? "$0" : `$${x < 0.01 ? x.toFixed(5) : x.toFixed(4)}`);
+const ci = (p: Paired) => `${f(p.mean, 4)} [${f(p.lo, 4)}, ${f(p.hi, 4)}]`;
 
 function levelTable(L: string[], levels: LevelReport[]): void {
-  L.push("| n past | reviewers | approve rate | predictor | Brier | ECE | cost / decision | latency ms | accuracy (secondary) |", "|---:|---:|---:|---|---:|---:|---:|---:|---:|");
+  L.push("| n past | reviewers | approve rate | predictor | Brier (primary) | ECE | cost / decision | latency ms | accuracy (secondary) |", "|---:|---:|---:|---|---:|---:|---:|---:|---:|");
   for (const l of levels) {
     PREDICTOR_ORDER.forEach((k, i) => {
       const a = l.predictors[k];
@@ -182,37 +290,56 @@ function levelTable(L: string[], levels: LevelReport[]): void {
   }
 }
 
-function pairedTable(L: string[], levels: LevelReport[]): void {
-  L.push("| n past | reviewers | ΔECE (d−a) [95% CI] | ΔBrier (d−a) [95% CI] | (d) better / (a) better on ECE |", "|---:|---:|---|---|---:|");
+function pairedTable(L: string[], levels: LevelReport[], vs: VsKey): void {
+  L.push("| n past | reviewers | ΔBrier (d−other) [95% CI] | ΔECE (d−other) [95% CI] | (d) better / other better on Brier |", "|---:|---:|---|---|---:|");
   for (const l of levels) {
-    L.push(`| ${l.n} | ${l.reviewers} | ${f(l.eceDiff.mean, 4)} [${f(l.eceDiff.lo, 4)}, ${f(l.eceDiff.hi, 4)}] | ${f(l.brierDiff.mean, 4)} [${f(l.brierDiff.lo, 4)}, ${f(l.brierDiff.hi, 4)}] | ${l.dWinsEce} / ${l.aWinsEce} |`);
+    const v = l.vs[vs];
+    L.push(`| ${l.n} | ${l.reviewers} | ${ci(v.brier)} | ${ci(v.ece)} | ${v.dBetterBrier} / ${v.otherBetterBrier} |`);
   }
+}
+
+function gateBlock(L: string[], g: Gate): void {
+  L.push(`## Verdict: ${g.name} — **${g.verdict}**`, "", `*${g.question}*`, "", g.summary, "");
+  for (const x of g.levels) L.push(`- n=${x.n}: **${x.status}** — ${x.detail}`);
+  for (const c of g.clauses) L.push(`- ${c}`);
+  L.push("", `Rule: ${g.rule}`, "");
 }
 
 export function renderMarkdown(r: Report): string {
   const L: string[] = [];
   L.push("# Personify — GitHub PR review benchmark", "");
   if (r.interim) L.push(`> **INTERIM REPORT.** ${r.interim}`, "");
-  L.push(`Generated ${r.generatedAt}. Model: \`${r.config.model}\` for both (a) and (d). Data: ${r.collected.loadCap ? `first ${r.collected.loadCap} PRs per repo (pinned snapshot)` : "everything cached"}. Reviewers evaluated: ${r.collected.reviewersEvaluated} of ${r.collected.reviewersEligible} eligible (bars over the cached data: (a) ≥230 reviews & ≥10 not-approved: ${r.collected.bars.a}; (b) ≥100 & ≥10: ${r.collected.bars.b}; (c) ≥50 & ≥5: ${r.collected.bars.c}). Spend: ${usd(r.spendUsd)} of ${usd(r.config.maxCostUsd)} (${r.llmCalls.fresh} fresh calls, ${r.llmCalls.cached} cached).`, "");
+  const c = r.collected;
+  L.push(`Generated ${r.generatedAt}. Model: \`${r.config.model}\` for (a), (d) and (f). Data: ${c.loadCap ? `first ${c.loadCap} PRs per repo (pinned snapshot${c.snapshot ? ` ${c.snapshot}` : ""})` : "everything cached"}. Reviewers evaluated: ${c.reviewersEvaluated} of ${c.reviewersEligible} eligible (bars over this data: (a) ≥230 reviews & ≥10 not-approved: ${c.bars.a}; (b) ≥100 & ≥10: ${c.bars.b}; (c) ≥50 & ≥5: ${c.bars.c}). Spend: ${usd(r.spendUsd)} of ${usd(r.config.maxCostUsd)} (${r.llmCalls.fresh} fresh calls, ${r.llmCalls.cached} cached).`, "");
   if (r.truncated) {
     L.push(r.truncatedExtendedOnly
       ? `> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. All primary checkpoints completed; the extended (n ≥ 100) checkpoints are partial.`
       : `> **Truncated:** ${r.truncatedReason ?? "budget exhausted"}. Only reviewers whose primary checkpoints completed are included.`, "");
   }
-  L.push(`## Phase 1 gate: **${r.gate.verdict}**`, "", `*${r.gate.question}*`, "", r.gate.summary, "");
-  for (const g of r.gate.levels) L.push(`- n=${g.n}: **${g.status}** — ${g.detail}`);
-  L.push("", `Rule: ${r.gate.rule}`, "");
+  gateBlock(L, r.gatePersonal);
+  gateBlock(L, r.gate);
 
-  L.push("## Learning curves", "", "Primary metrics are per-user **ECE** and **Brier** (lower is better), computed per reviewer on the test window (10 equal-width bins for ECE) and then averaged. Accuracy is secondary: when most reviews are approvals, always-approve already scores high accuracy, so accuracy alone says little about whether a predictor knows this reviewer.", "");
+  L.push("## Learning curves", "", "The primary metric is per-user **Brier** (a proper scoring rule; lower is better), computed per reviewer on the test window and then averaged. ECE (10 equal-width bins) is secondary: a constant predictor can score a low ECE without knowing anything about the next review. Accuracy is secondary too: with mostly approvals, always-approve already scores high accuracy.", "");
   levelTable(L, r.levels);
-  L.push("", "## (d) vs (a), paired by reviewer", "", "Per-reviewer difference, averaged; 95% percentile-bootstrap CI over reviewers. Negative = Personify better.", "");
-  pairedTable(L, r.levels);
+  for (const [vs, label] of [["f", "(f) pooled-only calibration"], ["e", "(e) reviewer's own approve rate"], ["a", "(a) raw frontier LLM"]] as [VsKey, string][]) {
+    L.push("", `## (d) vs ${label}, paired by reviewer`, "", "Per-reviewer difference, averaged; 95% percentile-bootstrap CI over reviewers. Negative = Personify better.", "");
+    pairedTable(L, r.levels, vs);
+  }
 
   if (r.extendedLevels.length > 0) {
-    L.push("", "## Extended checkpoints (bar-(a)/(b) subsets, reported separately)", "", "n = 100 runs only for reviewers meeting bar (b) with enough history; n = 200 only for bar (a). These are different, smaller, higher-volume reviewer sets than the primary table, so do not read them as a continuation of the same curve.", "");
+    L.push("", "## Extended checkpoints (bar-(a) reviewers only)", "", "n = 100 and n = 200 run only for reviewers meeting bar (a), a smaller and higher-volume reviewer set than the primary table, so don't read these rows as a continuation of the same curve; use the balanced panels below for that.", "");
     levelTable(L, r.extendedLevels);
-    L.push("");
-    pairedTable(L, r.extendedLevels);
+    for (const [vs, label] of [["f", "(f) pooled-only calibration"], ["e", "(e) reviewer's own approve rate"], ["a", "(a) raw frontier LLM"]] as [VsKey, string][]) {
+      L.push("", `### (d) vs ${label}, bar-(a) reviewers`, "");
+      pairedTable(L, r.extendedLevels, vs);
+    }
+  }
+  if (r.panels.length > 0) {
+    L.push("", "## Does the gap widen with n? Balanced panels", "", "Each panel holds the *same* reviewers at every level, so differences across n are not an artefact of who reaches which n. ΔBrier is (d) minus the other predictor (negative = Personify better). The slope is per doubling of n over levels ≥ 10; a negative slope means the advantage grows.", "");
+    L.push("| vs | levels | reviewers | ΔBrier by n (mean) | slope per doubling [95% CI] |", "|---|---|---:|---|---|");
+    for (const p of r.panels) {
+      L.push(`| (${p.vs}) | ${p.levels.join("/")} | ${p.reviewers} | ${p.byLevel.map((b) => `${b.n}: ${f(b.brier.mean, 4)}`).join(", ")} | ${ci(p.slope)} |`);
+    }
   }
   const all = [...r.levels, ...r.extendedLevels];
   const fails = all.reduce((s, l) => s + l.predictors.a.parseFailures + l.predictors.d.parseFailures, 0);
