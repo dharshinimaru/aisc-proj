@@ -1,0 +1,37 @@
+{
+ "3": {
+  "users": 200,
+  "history_features_ms_per_user": 1.1110381223261356,
+  "fit_ms_per_user": 0.28466316405683756,
+  "fit_ms_p99": 0.5446854699403048,
+  "score_ms_per_decision": 0.07591220507673428,
+  "score_ms_p99": 0.10864833829727784,
+  "train_events_per_user": 17.265
+ },
+ "10": {
+  "users": 200,
+  "history_features_ms_per_user": 3.9156072679907084,
+  "fit_ms_per_user": 0.43393668020144105,
+  "fit_ms_p99": 0.7329850830137724,
+  "score_ms_per_decision": 0.07963665618992859,
+  "score_ms_p99": 0.08658733200281858,
+  "train_events_per_user": 57.375
+ },
+ "30": {
+  "users": 200,
+  "history_features_ms_per_user": 11.761027495376766,
+  "fit_ms_per_user": 0.7588299294002354,
+  "fit_ms_p99": 1.5069597121328113,
+  "score_ms_per_decision": 0.0855435936160974,
+  "score_ms_p99": 0.10690242166806381,
+  "train_events_per_user": 161.52
+ },
+ "size": {
+  "pooled_w_floats": 17,
+  "user_vector_floats": 19,
+  "user_vector_bytes": 76,
+  "pca16_table_bytes": 3180096,
+  "emb384_table_bytes": 76322304,
+  "note": "MiniLM-L6 model (~90 MB) only needed to embed new product names"
+ }
+}

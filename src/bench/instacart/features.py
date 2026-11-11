@@ -129,7 +129,7 @@ def event(ctx, up, c0, end, t, a, truth, excl=-1):
     cvec = np.zeros(K + 1); cvec[:nc] = c_cnt; cvec[K] = overflow
     hit = np.where(cands == truth)[0]
     y = int(hit[0]) if len(hit) else K
-    return X, pvec, cvec, nc, y, Z
+    return X, pvec, cvec, nc, y, Z, cands
 
 def user_events(ctx, up, W0, n, mode):
     """mode 'test': events of the 5 window orders, context = block [W0-n, W0).  mode 'train': events inside the block, context = block before the event."""
