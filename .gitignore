@@ -22,3 +22,4 @@ data/bench-oos/
 data/bench2/cache/
 __pycache__/
 *.pyc
+data/bench3/cache/

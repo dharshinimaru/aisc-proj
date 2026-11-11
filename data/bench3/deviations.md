@@ -1,0 +1,5 @@
+1. **Image source:** the per-image S3 URLs were tested first (20 of 20 returned HTTP 403), so thumbnails came from streaming the 4,364 needed row groups of the parquet shards (about 154 GB read; only the 12,000 256-px thumbnails and 6,000 captions were kept). The page-level decoder was not built.
+2. **Identical prompts share one answer:** 54 (user, n, item) keys (18 per checkpoint) have a request body identical to another item's (same caption, images and history), so by the pre-registered one-answer-per-prompt cache they reuse one stored response. They are scored normally and counted as 0 failures. Cost and latency tables count each distinct API response once.
+3. **Smoke test:** the 3 smoke-test calls (user 3294, n = 10 items 0 and 1, n = 0 item 0) used the final prompt and are part of the run through the response cache; no prompt was changed after seeing any output.
+4. **Spend:** live meter $16.41 (includes calls retried or cached); the report's per-response sum is $16.35. Estimate from real thumbnails was $16.69 (cap $40; no users cut).
+5. **Zero genuine LLM failures** (no refusal, unparseable or max_tokens response), so the p = 0.5 imputation never applied.
