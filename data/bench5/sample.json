@@ -1,0 +1,405 @@
+{
+ "seed": 20261112,
+ "users": [
+  {
+   "user_id": 180981,
+   "fold": 0
+  },
+  {
+   "user_id": 177948,
+   "fold": 0
+  },
+  {
+   "user_id": 69303,
+   "fold": 0
+  },
+  {
+   "user_id": 23568,
+   "fold": 0
+  },
+  {
+   "user_id": 19219,
+   "fold": 0
+  },
+  {
+   "user_id": 204538,
+   "fold": 0
+  },
+  {
+   "user_id": 21384,
+   "fold": 0
+  },
+  {
+   "user_id": 109357,
+   "fold": 0
+  },
+  {
+   "user_id": 85824,
+   "fold": 0
+  },
+  {
+   "user_id": 202833,
+   "fold": 0
+  },
+  {
+   "user_id": 164469,
+   "fold": 1
+  },
+  {
+   "user_id": 29774,
+   "fold": 1
+  },
+  {
+   "user_id": 123605,
+   "fold": 1
+  },
+  {
+   "user_id": 11918,
+   "fold": 1
+  },
+  {
+   "user_id": 84436,
+   "fold": 1
+  },
+  {
+   "user_id": 80210,
+   "fold": 1
+  },
+  {
+   "user_id": 164699,
+   "fold": 1
+  },
+  {
+   "user_id": 63765,
+   "fold": 1
+  },
+  {
+   "user_id": 21522,
+   "fold": 1
+  },
+  {
+   "user_id": 80721,
+   "fold": 1
+  },
+  {
+   "user_id": 180743,
+   "fold": 2
+  },
+  {
+   "user_id": 82486,
+   "fold": 2
+  },
+  {
+   "user_id": 109241,
+   "fold": 2
+  },
+  {
+   "user_id": 184241,
+   "fold": 2
+  },
+  {
+   "user_id": 18729,
+   "fold": 2
+  },
+  {
+   "user_id": 73419,
+   "fold": 2
+  },
+  {
+   "user_id": 28705,
+   "fold": 2
+  },
+  {
+   "user_id": 198691,
+   "fold": 2
+  },
+  {
+   "user_id": 134003,
+   "fold": 2
+  },
+  {
+   "user_id": 81286,
+   "fold": 2
+  },
+  {
+   "user_id": 111267,
+   "fold": 3
+  },
+  {
+   "user_id": 173426,
+   "fold": 3
+  },
+  {
+   "user_id": 71462,
+   "fold": 3
+  },
+  {
+   "user_id": 109137,
+   "fold": 3
+  },
+  {
+   "user_id": 114475,
+   "fold": 3
+  },
+  {
+   "user_id": 145513,
+   "fold": 3
+  },
+  {
+   "user_id": 29874,
+   "fold": 3
+  },
+  {
+   "user_id": 182217,
+   "fold": 3
+  },
+  {
+   "user_id": 58213,
+   "fold": 3
+  },
+  {
+   "user_id": 86958,
+   "fold": 3
+  },
+  {
+   "user_id": 147243,
+   "fold": 4
+  },
+  {
+   "user_id": 84641,
+   "fold": 4
+  },
+  {
+   "user_id": 57364,
+   "fold": 4
+  },
+  {
+   "user_id": 144835,
+   "fold": 4
+  },
+  {
+   "user_id": 200254,
+   "fold": 4
+  },
+  {
+   "user_id": 83431,
+   "fold": 4
+  },
+  {
+   "user_id": 104584,
+   "fold": 4
+  },
+  {
+   "user_id": 123196,
+   "fold": 4
+  },
+  {
+   "user_id": 80522,
+   "fold": 4
+  },
+  {
+   "user_id": 200727,
+   "fold": 4
+  },
+  {
+   "user_id": 29336,
+   "fold": 5
+  },
+  {
+   "user_id": 179391,
+   "fold": 5
+  },
+  {
+   "user_id": 73256,
+   "fold": 5
+  },
+  {
+   "user_id": 127049,
+   "fold": 5
+  },
+  {
+   "user_id": 92646,
+   "fold": 5
+  },
+  {
+   "user_id": 58161,
+   "fold": 5
+  },
+  {
+   "user_id": 25812,
+   "fold": 5
+  },
+  {
+   "user_id": 22046,
+   "fold": 5
+  },
+  {
+   "user_id": 165705,
+   "fold": 5
+  },
+  {
+   "user_id": 13773,
+   "fold": 5
+  },
+  {
+   "user_id": 56745,
+   "fold": 6
+  },
+  {
+   "user_id": 43537,
+   "fold": 6
+  },
+  {
+   "user_id": 56210,
+   "fold": 6
+  },
+  {
+   "user_id": 27797,
+   "fold": 6
+  },
+  {
+   "user_id": 133816,
+   "fold": 6
+  },
+  {
+   "user_id": 94764,
+   "fold": 6
+  },
+  {
+   "user_id": 93140,
+   "fold": 6
+  },
+  {
+   "user_id": 26639,
+   "fold": 6
+  },
+  {
+   "user_id": 160613,
+   "fold": 6
+  },
+  {
+   "user_id": 199190,
+   "fold": 6
+  },
+  {
+   "user_id": 103253,
+   "fold": 7
+  },
+  {
+   "user_id": 60248,
+   "fold": 7
+  },
+  {
+   "user_id": 4098,
+   "fold": 7
+  },
+  {
+   "user_id": 152926,
+   "fold": 7
+  },
+  {
+   "user_id": 31816,
+   "fold": 7
+  },
+  {
+   "user_id": 28284,
+   "fold": 7
+  },
+  {
+   "user_id": 19582,
+   "fold": 7
+  },
+  {
+   "user_id": 22365,
+   "fold": 7
+  },
+  {
+   "user_id": 160997,
+   "fold": 7
+  },
+  {
+   "user_id": 52703,
+   "fold": 7
+  },
+  {
+   "user_id": 40855,
+   "fold": 8
+  },
+  {
+   "user_id": 173750,
+   "fold": 8
+  },
+  {
+   "user_id": 4701,
+   "fold": 8
+  },
+  {
+   "user_id": 119024,
+   "fold": 8
+  },
+  {
+   "user_id": 11001,
+   "fold": 8
+  },
+  {
+   "user_id": 46231,
+   "fold": 8
+  },
+  {
+   "user_id": 110695,
+   "fold": 8
+  },
+  {
+   "user_id": 28378,
+   "fold": 8
+  },
+  {
+   "user_id": 181232,
+   "fold": 8
+  },
+  {
+   "user_id": 160741,
+   "fold": 8
+  },
+  {
+   "user_id": 127776,
+   "fold": 9
+  },
+  {
+   "user_id": 596,
+   "fold": 9
+  },
+  {
+   "user_id": 106676,
+   "fold": 9
+  },
+  {
+   "user_id": 152502,
+   "fold": 9
+  },
+  {
+   "user_id": 55047,
+   "fold": 9
+  },
+  {
+   "user_id": 155864,
+   "fold": 9
+  },
+  {
+   "user_id": 197145,
+   "fold": 9
+  },
+  {
+   "user_id": 151364,
+   "fold": 9
+  },
+  {
+   "user_id": 47676,
+   "fold": 9
+  },
+  {
+   "user_id": 149360,
+   "fold": 9
+  }
+ ]
+}

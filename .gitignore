@@ -23,3 +23,7 @@ data/bench2/cache/
 __pycache__/
 *.pyc
 data/bench3/cache/
+
+# bench5 Instacart raw data and caches; PREREG.md and report.md in data/bench5/ ARE tracked
+data/bench5/raw/
+data/bench5/cache/

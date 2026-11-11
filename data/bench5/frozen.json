@@ -1,0 +1,9 @@
+{
+  "note": "Frozen on DEV users only (data/bench5 PREREG section 4). Read by run_test.py. n=0: (last)=(e)=(p) and (g)=(g0) by construction.",
+  "g0_l2": 0.0001,
+  "last_lambda": {"3": 0.7, "10": 0.7, "30": 0.7},
+  "e_alpha": {"3": 0.5, "10": 1.0, "30": 1.0},
+  "g_tau2": {"3": [0.01, 0.1], "10": [0.01, 0.1], "30": [0.01, 0.03]},
+  "g_tau2_meaning": "[tau_emb^2 for the 16 novelty-taste embedding coords, tau_sc^2 for the 3 scalar coords (in_hist, freq, is_other)]",
+  "dev_brier_for_reference": {"g0": {"0": 0.7587, "3": 0.5939, "10": 0.5374, "30": 0.5260}, "g": {"3": 0.5904, "10": 0.5338, "30": 0.5244}}
+}
