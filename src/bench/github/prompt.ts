@@ -4,11 +4,21 @@ import type { PrFeatures, ReviewEvent } from "./types.js";
 
 export const SYSTEM = `You forecast how one specific GitHub reviewer will respond to a pull request.
 You are given their past reviews (oldest first), each with the PR's features and their verdict, then a new PR.
-Estimate the probability that this reviewer's first decisive review of the new PR is APPROVED rather than CHANGES_REQUESTED.
+Each past review is labelled APPROVED, or NOT_APPROVED when the reviewer did not approve that round (they requested changes, or left comments that led to further changes before they approved).
+Estimate the probability that this reviewer approves the new PR this round (APPROVED rather than NOT_APPROVED).
 Base the estimate on this reviewer's own behaviour. Answer with only a JSON object: {"p_approve": <number between 0 and 1>}`;
 
+/**
+ * Replace lone UTF-16 surrogates (from older collected data truncated mid-emoji) with U+FFFD. The API
+ * rejects them as invalid JSON. A no-op, byte for byte, on well-formed text, so cached prompts keep their keys.
+ */
+export function wellFormed(s: string): string {
+  return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+}
+
 function features(p: PrFeatures, summaryMax: number): string {
-  const sum = p.summary.length > summaryMax ? `${p.summary.slice(0, summaryMax - 1)}…` : p.summary;
+  const cps = Array.from(p.summary);
+  const sum = cps.length > summaryMax ? `${cps.slice(0, summaryMax - 1).join("")}…` : p.summary;
   return [
     `${p.repo}#${p.number} "${p.title}"`,
     `+${p.additions}/-${p.deletions}, ${p.changedFiles} files`,
@@ -30,7 +40,7 @@ export function buildUserPrompt(
   else {
     parts.push(`Past reviews by this reviewer (${history.length}, oldest first):`);
     for (const e of history) {
-      parts.push(`- [${e.ts.slice(0, 10)}] ${features(e.pr, 100)} => ${e.label === "approved" ? "APPROVED" : "CHANGES_REQUESTED"}`);
+      parts.push(`- [${e.ts.slice(0, 10)}] ${features(e.pr, 100)} => ${e.label === "approved" ? "APPROVED" : "NOT_APPROVED"}`);
     }
   }
   const verified = userState?.preferences.filter((p) => p.verified) ?? [];
@@ -39,7 +49,7 @@ export function buildUserPrompt(
     for (const p of verified) parts.push(`- ${p.text} (held ${p.support}x, contradicted ${p.contradictions}x)`);
   }
   parts.push("", "New PR:", features(target, 280), "", 'Respond with {"p_approve": <0..1>}.');
-  return parts.join("\n");
+  return wellFormed(parts.join("\n"));
 }
 
 /** Pull P(approve) out of model text. null when nothing usable. */

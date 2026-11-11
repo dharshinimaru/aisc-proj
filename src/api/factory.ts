@@ -30,7 +30,7 @@ export async function createAppFromEnv(env: NodeJS.ProcessEnv = process.env, opt
   const app = createApp({
     store,
     engine: new FrontierEngine({ llm, model }),
-    calibrator: new PersistentCalibrator(store), // Track A's HierarchicalCalibrator, persisted to `calibration`
+    calibrator: new PersistentCalibrator(store), // Track A's HierarchicalCalibrator on the pooled logistic map, persisted to `calibration`
     state: new UserStateService(store, new HaikuLessonExtractor(llm)),
     limiter: new TokenBucketLimiter(Number(env.RATE_LIMIT_BURST ?? 60), Number(env.RATE_LIMIT_PER_SEC ?? 1)),
     userAuth: { userByKey: (k) => store.userByKey(k) },

@@ -1,4 +1,4 @@
-import type { Answer, CalibrationKey, Calibrator, Domain, RawScore, UserId } from "../shared/decision.js";
+import type { Answer, CalibrationKey, CalibrationParams, Calibrator, Domain, RawScore, UserId } from "../shared/decision.js";
 import { HierarchicalCalibrator } from "../core/calibration/index.js";
 import type { Store } from "../core/store/store.js";
 import { deriveTruths } from "./truth.js";
@@ -10,7 +10,7 @@ export interface Hydrating {
 export const isHydrating = (c: Calibrator): c is Calibrator & Hydrating => typeof (c as Partial<Hydrating>).hydrate === "function";
 
 /**
- * Track A's HierarchicalCalibrator keeps its state in memory. This wrapper makes it durable for serverless:
+ * Track A's production calibrator (HierarchicalCalibrator with the pooled logistic map as its prior) keeps its state in memory. This wrapper makes it durable for serverless:
  *  - observe(): updates the calibrator (visible to the very next calibrate()) and upserts the user's
  *    CalibrationParams into the `calibration` table.
  *  - hydrate(): on first touch of a (user, domain) in this process, replays that user's stored outcomes through
@@ -22,7 +22,10 @@ export const isHydrating = (c: Calibrator): c is Calibrator & Hydrating => typeo
 export class PersistentCalibrator implements Calibrator, Hydrating {
   private readonly hydrated = new Map<string, Promise<void>>();
 
-  constructor(private readonly store: Store, private readonly inner = new HierarchicalCalibrator()) {}
+  constructor(
+    private readonly store: Store,
+    private readonly inner: Calibrator & { params(key: CalibrationKey): CalibrationParams } = new HierarchicalCalibrator({ prior: "logistic" }),
+  ) {}
 
   hydrate(user: UserId, domain: Domain): Promise<void> {
     const k = `${user}\u0000${domain}`;

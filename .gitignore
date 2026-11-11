@@ -16,3 +16,14 @@ coverage/
 data/bench/
 .vercel
 .env*
+data/bench-oos/
+
+# Pick-a-Pic benchmark cache (embeddings, downloaded metadata/images, venv); PREREG.md and report.md in data/bench2/ ARE tracked
+data/bench2/cache/
+__pycache__/
+*.pyc
+data/bench3/cache/
+
+# bench5 Instacart raw data and caches; PREREG.md and report.md in data/bench5/ ARE tracked
+data/bench5/raw/
+data/bench5/cache/

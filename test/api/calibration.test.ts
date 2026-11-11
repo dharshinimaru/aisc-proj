@@ -39,7 +39,7 @@ describe("hierarchical calibration through the API", () => {
     const first = await call(app, "/v1/decide", decideBody());
     expect(first.answers.ok.value).toBeCloseTo(0.9); // no outcomes yet → pass-through
     const v0 = (await h.db.query<{ calibration_version: string }>("SELECT calibration_version FROM decisions"))[0]!.calibration_version;
-    expect(v0).toMatch(/^hier-v1:/);
+    expect(v0).toMatch(/^hier-v2:/); // pooled logistic prior (hier-v1 was the isotonic prior)
     expect(v0).not.toBe("identity-v0");
 
     // …but the user rejects every time: confidence must fall toward reality.

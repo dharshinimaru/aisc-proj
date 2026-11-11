@@ -2,9 +2,11 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BudgetExceededError, costUsd, meteredLlm } from "../../src/bench/github/llm.js";
+import Anthropic from "@anthropic-ai/sdk";
+import { BudgetExceededError, costUsd, meteredLlm, withNetworkRetry } from "../../src/bench/github/llm.js";
 import { mineLessons } from "../../src/bench/github/lessons.js";
-import { buildUserPrompt } from "../../src/bench/github/prompt.js";
+import { buildUserPrompt, wellFormed } from "../../src/bench/github/prompt.js";
+import { summarize } from "../../src/bench/github/collect.js";
 import { predictFrontier, predictPersonifyRaw, RepoBaseRate } from "../../src/bench/github/predictors.js";
 import type { ReviewEvent } from "../../src/bench/github/types.js";
 import { ev, mockLlm, pr } from "./helpers.js";
@@ -13,7 +15,7 @@ describe("RepoBaseRate (c)", () => {
   const events = [
     ev(1, "approved", {}, "2026-01-01T00:00:00Z"),
     ev(2, "approved", {}, "2026-01-02T00:00:00Z"),
-    ev(3, "changes_requested", {}, "2026-01-03T00:00:00Z"),
+    ev(3, "not_approved", {}, "2026-01-03T00:00:00Z"),
     ev(4, "approved", { repo: "x/y" }, "2026-01-02T12:00:00Z"),
   ];
   const br = new RepoBaseRate(events);
@@ -34,19 +36,19 @@ describe("lessons (verified user state)", () => {
     // 40 plain approvals make base CR rate low, so lift is real.
     const h: ReviewEvent[] = [];
     let n = 1;
-    for (let i = 0; i < 4; i++) h.push(ev(n++, "changes_requested", { labels: ["risky"], title: label(n) }));
+    for (let i = 0; i < 4; i++) h.push(ev(n++, "not_approved", { labels: ["risky"], title: label(n) }));
     h.push(ev(n++, "approved", { labels: ["risky"] }));
     for (let i = 0; i < 40; i++) h.push(ev(n++, "approved", { labels: ["plain"] }));
     const lessons = mineLessons(h);
     const risky = lessons.find((l) => l.text.includes('"risky"'));
     expect(risky).toMatchObject({ support: 4, contradictions: 1, verified: true });
-    expect(risky!.text).toMatch(/^Requests changes/);
+    expect(risky!.text).toMatch(/^Does not approve/);
   });
   it("does not promote with only 2 supporting outcomes, or with too many contradictions", () => {
-    const few = [ev(1, "changes_requested", { labels: ["x"] }), ev(2, "changes_requested", { labels: ["x"] }), ...Array.from({ length: 30 }, (_, i) => ev(3 + i, "approved", { labels: ["y"] }))];
+    const few = [ev(1, "not_approved", { labels: ["x"] }), ev(2, "not_approved", { labels: ["x"] }), ...Array.from({ length: 30 }, (_, i) => ev(3 + i, "approved", { labels: ["y"] }))];
     expect(mineLessons(few).some((l) => l.text.includes('"x"'))).toBe(false);
     const noisy = [
-      ...Array.from({ length: 3 }, (_, i) => ev(1 + i, "changes_requested", { labels: ["z"] })),
+      ...Array.from({ length: 3 }, (_, i) => ev(1 + i, "not_approved", { labels: ["z"] })),
       ...Array.from({ length: 3 }, (_, i) => ev(10 + i, "approved", { labels: ["z"] })), // 3 > 3/3
       ...Array.from({ length: 30 }, (_, i) => ev(20 + i, "approved", { labels: ["y"] })),
     ];
@@ -60,7 +62,7 @@ describe("lessons (verified user state)", () => {
 
 describe("prompt", () => {
   it("includes history oldest-first and the target, and verified patterns only when given", () => {
-    const h = [ev(1, "approved"), ev(2, "changes_requested")];
+    const h = [ev(1, "approved"), ev(2, "not_approved")];
     const p = buildUserPrompt(h, pr(9, { title: "NEW TARGET" }));
     expect(p.indexOf("Change 1")).toBeLessThan(p.indexOf("Change 2"));
     expect(p).toContain("NEW TARGET");
@@ -87,7 +89,7 @@ describe("LLM predictors (a) and (d) with a mocked LLM", () => {
   it("falls back and flags parse failures", async () => {
     const { llm } = mockLlm(() => "I cannot say");
     const m = meteredLlm(llm, { maxCostUsd: 1 });
-    const p = await predictFrontier(base(m), [ev(1, "approved"), ev(2, "changes_requested")], pr(9), "bob");
+    const p = await predictFrontier(base(m), [ev(1, "approved"), ev(2, "not_approved")], pr(9), "bob");
     expect(p.parsed).toBe(false);
     expect(p.p).toBe(0.5);
   });
@@ -102,7 +104,7 @@ describe("LLM predictors (a) and (d) with a mocked LLM", () => {
     expect(m.calls).toEqual({ fresh: 1, cached: 1 });
 
     const withPattern = [
-      ...Array.from({ length: 4 }, (_, i) => ev(20 + i, "changes_requested", { labels: ["risky"] })),
+      ...Array.from({ length: 4 }, (_, i) => ev(20 + i, "not_approved", { labels: ["risky"] })),
       ...Array.from({ length: 30 }, (_, i) => ev(30 + i, "approved")),
     ];
     const spy = mockLlm();
@@ -136,5 +138,46 @@ describe("meteredLlm", () => {
     expect(m2.spent).toBe(0);
     await expect(m2.complete({ ...req, user: "different" })).rejects.toBeInstanceOf(BudgetExceededError);
     expect(readFileSync(path, "utf8").trim().split("\n")).toHaveLength(1);
+  });
+});
+
+describe("withNetworkRetry", () => {
+  const conn = () => new Anthropic.APIConnectionError({ message: "Connection error." });
+  it("retries connection errors with backoff and then succeeds", async () => {
+    let n = 0;
+    const sleeps: number[] = [];
+    const out = await withNetworkRetry(async () => { if (++n < 3) throw conn(); return "ok"; }, async (ms) => void sleeps.push(ms));
+    expect(out).toBe("ok");
+    expect(sleeps).toEqual([5000, 10000]);
+  });
+  it("gives up after the attempt limit, and never retries other errors", async () => {
+    await expect(withNetworkRetry(async () => { throw conn(); }, async () => {}, 3)).rejects.toBeInstanceOf(Anthropic.APIConnectionError);
+    let calls = 0;
+    await expect(withNetworkRetry(async () => { calls++; throw new Error("bad request"); }, async () => {})).rejects.toThrow("bad request");
+    expect(calls).toBe(1);
+  });
+});
+
+describe("lone surrogates (an emoji cut in half crashed a live run with an HTTP 400)", () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  it("summarize truncates by code point and never leaves a lone surrogate", () => {
+    const body = `${"a".repeat(278)}👍🏽 and more text after`; // the emoji straddles the 279-char cut
+    const out = summarize(body, 280);
+    expect(lone.test(out)).toBe(false);
+    expect(out.endsWith("…")).toBe(true);
+    expect(summarize("short text")).toBe("short text");
+  });
+  it("buildUserPrompt sanitizes lone surrogates already stored in collected data, for the target and history", () => {
+    const bad = { summary: `x \ud83d…`, title: "t\ude00" };
+    const p = buildUserPrompt([ev(1, "approved", bad)], pr(9, bad));
+    expect(lone.test(p)).toBe(false);
+    expect(p).toContain("\uFFFD");
+    expect(() => JSON.stringify({ p })).not.toThrow();
+  });
+  it("is a byte-for-byte no-op on well-formed text, so cached prompts keep their cache keys", () => {
+    const fine = "ok 👍🏽 日本語 ✓";
+    expect(wellFormed(fine)).toBe(fine);
+    const p = buildUserPrompt([ev(1, "approved", { summary: fine })], pr(9, { summary: fine }));
+    expect(wellFormed(p)).toBe(p);
   });
 });

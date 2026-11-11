@@ -31,3 +31,30 @@ export function mockLlm(reply: (req: LlmRequest) => string = () => '{"p_approve"
   return { llm, requests };
 }
 
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** Write a repo's PR file under `dir/prs` with the given reviewers; reviewer i requests changes on every `crEvery[i]`-th PR. */
+export function writePrFixture(dir: string, repo: string, titlePrefix: string, reviewers: { name: string; crEvery: number }[], count = 80): void {
+  mkdirSync(join(dir, "prs"), { recursive: true });
+  const prs = Array.from({ length: count }, (_, i) => ({
+    repo,
+    number: i + 1,
+    title: `${titlePrefix} ${i}`,
+    summary: "s",
+    additions: 10 + i,
+    deletions: 1,
+    changedFiles: 1 + (i % 7),
+    authorAssociation: "MEMBER",
+    labels: i % 4 === 0 ? ["risky"] : [],
+    createdAt: `2026-02-${String(1 + Math.floor(i / 4)).padStart(2, "0")}T00:00:00Z`,
+    commitDates: [] as string[],
+    reviews: reviewers.map((r, w) => ({
+      reviewer: r.name,
+      state: i % r.crEvery === 0 ? "CHANGES_REQUESTED" : "APPROVED",
+      submittedAt: `2026-02-${String(1 + Math.floor(i / 4)).padStart(2, "0")}T0${w + 1}:00:00Z`,
+    })),
+  }));
+  writeFileSync(join(dir, "prs", `${repo.replace("/", "__")}.jsonl`), prs.map((p) => JSON.stringify(p)).join("\n") + "\n");
+}

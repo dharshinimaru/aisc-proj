@@ -38,25 +38,50 @@ export function costUsd(model: string, inputTokens: number, outputTokens: number
   return (inputTokens * p.in + outputTokens * p.out) / 1e6;
 }
 
+/**
+ * Characters per input token used by dry-run cost estimates. Calibrated against a real run: the cap-200 rerun
+ * spent $14.9984 on 6,867 calls where the estimate at 3.5 chars/token predicted $0.00142 per call but the
+ * measured cost was $0.00218 per call (1.54x), i.e. about 2.3 chars/token on these prompts (titles, labels, dates).
+ */
+export const EST_CHARS_PER_TOKEN = 2.3;
+
 export class BudgetExceededError extends Error {
   constructor(public spent: number, public max: number) {
     super(`benchmark budget exhausted: $${spent.toFixed(4)} of $${max.toFixed(2)}`);
   }
 }
 
+/**
+ * An hour-long benchmark must survive a network blip (DNS, wifi). The SDK already retries a few
+ * times with short backoff; on top of that, keep retrying connection-level failures for a few minutes.
+ * API errors (4xx/5xx with a status) are not retried here — the SDK handles the retryable ones.
+ */
+export async function withNetworkRetry<T>(fn: () => Promise<T>, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)), attempts = 8): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!(e instanceof Anthropic.APIConnectionError) || i >= attempts - 1) throw e;
+      await sleep(Math.min(60_000, 5_000 * 2 ** i));
+    }
+  }
+}
+
 export function createAnthropicBenchLlm(apiKey: string | undefined = process.env.ANTHROPIC_API_KEY): BenchLlm {
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set");
-  const client = new Anthropic({ apiKey });
+  const client = new Anthropic({ apiKey, maxRetries: 6 });
   return {
     async complete({ model, system, user, maxTokens }) {
       const t0 = Date.now();
-      const res = await client.messages.create({
-        model,
-        system,
-        max_tokens: maxTokens,
-        messages: [{ role: "user", content: user }],
-        output_config: { effort: "low" }, // a one-number classification; thinking tokens bill as output
-      });
+      const res = await withNetworkRetry(() =>
+        client.messages.create({
+          model,
+          system,
+          max_tokens: maxTokens,
+          messages: [{ role: "user", content: user }],
+          output_config: { effort: "low" }, // a one-number classification; thinking tokens bill as output
+        }),
+      );
       return {
         text: res.content.map((b) => (b.type === "text" ? b.text : "")).join(""),
         inputTokens: res.usage.input_tokens,
@@ -80,7 +105,7 @@ export interface MeteredLlm {
 }
 
 /** Wrap a BenchLlm with a disk cache (jsonl, optional) and a budget. */
-export function meteredLlm(inner: BenchLlm, opts: { maxCostUsd: number; cachePath?: string }): MeteredLlm {
+export function meteredLlm(inner: BenchLlm, opts: { maxCostUsd: number; cachePath?: string; /** false: read the cache but never write to it (dry runs). Default true. */ persist?: boolean }): MeteredLlm {
   const cache = new Map<string, LlmResponse>();
   if (opts.cachePath) {
     if (existsSync(opts.cachePath)) {
@@ -93,7 +118,7 @@ export function meteredLlm(inner: BenchLlm, opts: { maxCostUsd: number; cachePat
           /* torn final line from a killed run */
         }
       }
-    } else {
+    } else if (opts.persist !== false) {
       mkdirSync(dirname(opts.cachePath), { recursive: true });
     }
   }
@@ -120,7 +145,7 @@ export function meteredLlm(inner: BenchLlm, opts: { maxCostUsd: number; cachePat
       state.spent += cost;
       state.calls.fresh++;
       cache.set(k, res);
-      if (opts.cachePath) appendFileSync(opts.cachePath, JSON.stringify({ k, ...res }) + "\n");
+      if (opts.cachePath && opts.persist !== false) appendFileSync(opts.cachePath, JSON.stringify({ k, ...res }) + "\n");
       return { ...res, costUsd: cost, cached: false };
     },
   };
