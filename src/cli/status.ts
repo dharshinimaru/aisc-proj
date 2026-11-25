@@ -11,6 +11,7 @@ import { DECISION_TYPES, USER_ID } from "./init.js";
 import type { CliEnv } from "./env.js";
 import { realDaemon, type DaemonControl } from "./daemonControl.js";
 import { AGENT_LABEL, hooksInstalled } from "./hooksState.js";
+import { resolveAnthropicKey } from "../sdk/anthropicKey.js";
 
 export async function statusLines(env: CliEnv, daemon: DaemonControl = realDaemon): Promise<string[]> {
   const hooks = hooksInstalled(env);
@@ -19,6 +20,8 @@ export async function statusLines(env: CliEnv, daemon: DaemonControl = realDaemo
   lines.push("  Connected");
   for (const [agent, on] of Object.entries(hooks)) lines.push(`    ${AGENT_LABEL[agent as keyof typeof hooks].padEnd(12)} ${on ? "hooks installed" : "not connected"}`);
   lines.push(`    Daemon       ${up ? `running on 127.0.0.1:${env.port}` : "not running (hooks fail open)"}`);
+  const key = resolveAnthropicKey({ dir: env.personifyDir });
+  lines.push(`    API key      ${key ? `set (${key.source === "env" ? "environment" : "~/.personify/config"})` : "not set: no rules are learned (`personify key set`)"}`);
 
   if (!existsSync(env.dbPath)) {
     lines.push("", "  Nothing learned yet. Run `personify init`.");

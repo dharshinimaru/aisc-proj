@@ -6,8 +6,10 @@
  */
 import { createAuditLog } from "../ingest/privacy/audit.js";
 import { createAnthropicLlm, type LlmClient } from "../engine/llm.js";
+import { resolveAnthropicKey } from "../sdk/anthropicKey.js";
 import { openStore, type Store } from "../daemon/store.js";
 import type { AutonomySetting, DecisionType, RedLine, UserSettings } from "../shared/schema.js";
+import { apiKeyStep, type KeyChecker } from "./apiKey.js";
 import { consentStep } from "./consent.js";
 import { connectStep, type ConnectResult } from "./connect.js";
 import { realDaemon, type DaemonControl } from "./daemonControl.js";
@@ -37,6 +39,8 @@ export interface InitDeps {
   llm?: () => LlmClient | undefined;
   openStore?: (path: string) => Store;
   pathVar?: string;
+  /** Checks a pasted Anthropic key (default: one request to Anthropic). */
+  checkKey?: KeyChecker;
 }
 
 export interface InitResult {
@@ -47,9 +51,9 @@ export interface InitResult {
   includedRepos: string[];
 }
 
-function defaultLlm(): LlmClient | undefined {
+function defaultLlm(env: CliEnv): LlmClient | undefined {
   try {
-    return createAnthropicLlm();
+    return createAnthropicLlm(resolveAnthropicKey({ dir: env.personifyDir })?.key);
   } catch {
     return undefined;
   }
@@ -124,7 +128,11 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
 
   // 3. Scan
   io.print("Step 3/7  Learn from your history");
-  const llm = consent.includedRepos.length > 0 ? (deps.llm ?? defaultLlm)() : undefined;
+  if (consent.includedRepos.length > 0 && !deps.llm) {
+    await apiKeyStep(io, env, deps.checkKey);
+    io.print();
+  }
+  const llm = consent.includedRepos.length > 0 ? (deps.llm ? deps.llm() : defaultLlm(env)) : undefined;
   const scanned = await scan({ env, audit, detection, includedRepos: consent.includedRepos, ...(llm ? { llm } : {}) });
   for (const l of renderScan(scanned)) io.print(l);
   io.print();
