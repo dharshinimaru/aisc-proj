@@ -3,7 +3,9 @@
  *
  * On decision events it calls POST /v1/decide with domain "coding" and shadow:true (the answer is
  * logged and scored, never acted on), then reports the outcome when the user's next action shows
- * what actually happened (signal: implicit).
+ * what actually happened (signal: implicit). Permission outcomes are also logged locally for
+ * auto-answer promotion; for a type the user switched to auto, `answerPermission` makes a live
+ * decide instead (see autoAnswer.ts).
  *
  *   permission request          noul   "Would she approve this command?"        accepted | rejected
  *   AskUserQuestion             choice declared options                          accepted(final) | edited | rejected
@@ -14,7 +16,9 @@
  * call is detached and fails open; a circuit breaker stops calling a dead API; no text, paths or
  * repo names leave the machine (see dogfoodFeatures.ts); nothing is logged except generic counters.
  */
-import type { AgentEvent } from "../shared/schema.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { AgentEvent, DecisionType } from "../shared/schema.js";
 import type { DecideRequest, DecideResponse, ReportOutcomeRequest, ReportOutcomeResponse } from "../shared/decision.js";
 import { Personify } from "../sdk/client.js";
 import { loadConfig } from "../sdk/config.js";
@@ -29,6 +33,8 @@ import {
   type SessionFacts,
 } from "./dogfoodFeatures.js";
 import { classifyReply, objectsToResult, parseAskAnswers } from "./dogfoodReplies.js";
+import { isCorrection } from "../ingest/decisions.js";
+import { appendRecord, permissionType, type PermissionOutcome, type PermissionRecord } from "./autoAnswer.js";
 
 export interface DogfoodClient {
   decide(req: DecideRequest, opts?: { timeoutMs?: number }): Promise<DecideResponse>;
@@ -44,6 +50,11 @@ export interface DogfoodOptions {
   now?: () => number;
   /** Generic diagnostics only (never payloads, prompts or state). */
   log?: (msg: string) => void;
+  /**
+   * Where permission outcomes are logged for auto-answer promotion (autoAnswer.ts), and a callback
+   * for each record written. Omit to log nothing.
+   */
+  permissionLog?: { dir: string; onRecord?: (rec: PermissionRecord) => void };
 }
 
 const PENDING_TTL_MS = 30 * 60_000;
@@ -52,13 +63,19 @@ const MAX_PENDING = 20;
 const BREAKER_FAILURES = 3;
 const BREAKER_PAUSE_MS = 60_000;
 
-type Kind = "permission" | "ask" | "stop_question" | "done";
+/** auto_done: a permission the daemon answered for the user and whose tool ran; settled by the next prompt. */
+type Kind = "permission" | "ask" | "stop_question" | "done" | "auto_done";
 
 interface Pending {
   kind: Kind;
   tool?: string;
   at: number;
+  resp: Promise<DecideResponse | null>;
   decisionId: Promise<string | null>;
+  /** Permission prompts: decision type, and whether this was a live decide / answered for the user. */
+  type?: DecisionType;
+  live?: boolean;
+  auto?: boolean;
   options?: Record<string, string[]>;
   texts?: Record<string, string>;
 }
@@ -75,6 +92,9 @@ interface Session {
 
 type Body = Omit<ReportOutcomeRequest, "decision_id" | "signal">;
 
+/** Live decides block the permission prompt, so they get a short deadline. */
+export const LIVE_TIMEOUT_MS = 1500;
+
 const rec = (v: unknown): Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
@@ -87,6 +107,18 @@ export class Dogfood {
 
   /** Counters for tests and diagnostics. */
   readonly stats = { decides: 0, reports: 0, failures: 0, skippedByBreaker: 0 };
+
+  private recordListener?: (rec: PermissionRecord) => void;
+
+  /** Called after each permission-log record is written (the daemon uses it for offers and pausing). */
+  onPermissionRecord(fn: (rec: PermissionRecord) => void): void {
+    this.recordListener = fn;
+  }
+
+  /** Where the permission log lives, or null when logging is off. */
+  get logDir(): string | null {
+    return this.o.permissionLog?.dir ?? null;
+  }
 
   constructor(private readonly o: DogfoodOptions) {
     this.now = o.now ?? Date.now;
@@ -107,6 +139,7 @@ export class Dogfood {
   async idle(): Promise<void> {
     for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
     await Promise.all([...this.sessions.values()].flatMap((s) => s.pending.map((p) => p.decisionId)));
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
   }
 
@@ -137,7 +170,7 @@ export class Dogfood {
       case "permission_request": {
         if (!event.tool || event.tool.name === "AskUserQuestion") return; // asks are keyed on pre_tool
         const f = permissionDecision(event, mode, this.facts(s));
-        if (f) this.open(s, "permission", f, { tool: event.tool.name });
+        if (f) this.open(s, "permission", f, { tool: event.tool.name, type: permissionType(event) });
         return;
       }
       case "pre_tool": {
@@ -196,6 +229,13 @@ export class Dogfood {
     const [pend] = s.pending.splice(idx, 1);
     if (!pend) return;
 
+    if (pend.kind === "permission" && pend.auto) {
+      // Answered for the user: an interrupt undoes it; otherwise wait for the next prompt, which may
+      // correct it, before calling it accepted.
+      if (event.interrupted) this.report(pend, { outcome: "undone", finals: { approve: false } });
+      else s.pending.push({ ...pend, kind: "auto_done", at: this.now() });
+      return;
+    }
     if (pend.kind === "permission") {
       // An interrupt is a rejection; a tool that ran (even if it then failed) was approved.
       this.report(pend, event.interrupted ? { outcome: "rejected", finals: { approve: false } } : { outcome: "accepted", finals: { approve: true } });
@@ -226,6 +266,9 @@ export class Dogfood {
   }
 
   private afterPrompt(prompt: unknown, s: Session): void {
+    // Answers given for the user: a correction in the next message undoes them.
+    const corrected = typeof prompt === "string" && isCorrection(prompt);
+    this.resolveWhere(s, (x) => x.kind === "auto_done", () => (corrected ? { outcome: "undone", finals: { approve: false } } : { outcome: "accepted", finals: { approve: true } }));
     // Permissions/asks still open when she types again never ran: refused.
     this.resolveWhere(s, (x) => x.kind === "permission" || x.kind === "ask", () => ({ outcome: "rejected" }), true);
     this.resolveWhere(
@@ -260,11 +303,12 @@ export class Dogfood {
     s: Session,
     kind: Kind,
     f: { state: Record<string, unknown>; questions: DecideRequest["questions"] },
-    extra: { tool?: string; options?: Record<string, string[]>; texts?: Record<string, string> },
-  ): void {
+    extra: { tool?: string; type?: DecisionType; options?: Record<string, string[]>; texts?: Record<string, string> },
+    live?: { timeoutMs: number },
+  ): Pending | null {
     if (this.now() < this.pausedUntil) {
       this.stats.skippedByBreaker++;
-      return;
+      return null;
     }
     if (s.pending.length >= MAX_PENDING) s.pending.shift();
     const req: DecideRequest = {
@@ -273,20 +317,70 @@ export class Dogfood {
       domain: DOGFOOD_DOMAIN,
       state: f.state,
       questions: f.questions,
-      shadow: true,
+      shadow: !live,
     };
     this.stats.decides++;
-    const decisionId = this.call(() => this.o.client.decide(req, { timeoutMs: this.timeoutMs })).then((r) =>
-      r && typeof r.decision_id === "string" ? r.decision_id : null,
-    );
-    s.pending.push({ kind, at: this.now(), decisionId, ...extra });
+    const resp = this.call(() => this.o.client.decide(req, { timeoutMs: live?.timeoutMs ?? this.timeoutMs }));
+    const decisionId = resp.then((r) => (r && typeof r.decision_id === "string" ? r.decision_id : null));
+    const pend: Pending = { kind, at: this.now(), resp, decisionId, ...extra, ...(live ? { live: true } : {}) };
+    s.pending.push(pend);
+    return pend;
+  }
+
+  /**
+   * A live decide for a permission prompt whose type the user switched to auto. Resolves true only
+   * when the API says act (the caller then answers "allow"); false on ask, any error or timeout, in
+   * which case the prompt is shown as usual. Never throws. Opens the pending itself: don't also
+   * call `observe` for this event.
+   */
+  async answerPermission(event: AgentEvent, payload: unknown, timeoutMs = LIVE_TIMEOUT_MS): Promise<boolean> {
+    try {
+      if (event.agent !== "claude_code" || !event.tool || event.kind !== "permission_request") return false;
+      if (event.tool.name === "AskUserQuestion") return false;
+      const s = this.session(event.sessionId);
+      const f = permissionDecision(event, rec(payload).permission_mode, this.facts(s));
+      if (!f) return false;
+      const pend = this.open(s, "permission", f, { tool: event.tool.name, type: permissionType(event) }, { timeoutMs });
+      if (!pend) return false;
+      const r = await pend.resp;
+      const act = !!r && r.action === "act" && r.shadow === false;
+      pend.auto = act;
+      return act;
+    } catch {
+      this.o.log?.("dogfood: answerPermission error");
+      return false;
+    }
   }
 
   private report(p: Pending, body: Body): void {
+    if (p.kind === "permission" || p.kind === "auto_done") this.logPermission(p, body.outcome);
     void p.decisionId.then(async (id) => {
       if (!id) return;
       this.stats.reports++;
       await this.call(() => this.o.client.reportOutcome({ decision_id: id, signal: "implicit", ...body }, { timeoutMs: this.timeoutMs }));
+    });
+  }
+
+  /** One line in the permission log (type, tool name, P, threshold, outcome; no text). */
+  private logPermission(p: Pending, outcome: Body["outcome"]): void {
+    const lg = this.o.permissionLog;
+    if (!lg || !p.type || !p.tool) return;
+    if (outcome !== "accepted" && outcome !== "rejected" && outcome !== "undone") return;
+    const ts = new Date(this.now()).toISOString();
+    void p.resp.then((r) => {
+      try {
+        const a = r?.answers?.approve as { value?: unknown } | undefined;
+        if (!r || typeof a?.value !== "number" || typeof r.threshold !== "number") return;
+        const record: PermissionRecord = {
+          ts, type: p.type!, tool: p.tool!.slice(0, 64), p: a.value, threshold: r.threshold,
+          outcome: outcome as PermissionOutcome, live: p.live === true, ...(p.auto ? { auto: true } : {}),
+        };
+        appendRecord(lg.dir, record);
+        lg.onRecord?.(record);
+        this.recordListener?.(record);
+      } catch {
+        this.o.log?.("dogfood: permission log write failed");
+      }
     });
   }
 
@@ -309,12 +403,15 @@ export class Dogfood {
 }
 
 /** Build the dogfood tracker from <.personify dir>/config (or PERSONIFY_API_URL/KEY). Null = disabled. */
-export function loadDogfood(opts: { dir?: string; env?: NodeJS.ProcessEnv; log?: (m: string) => void } = {}): Dogfood | null {
+export function loadDogfood(
+  opts: { dir?: string; env?: NodeJS.ProcessEnv; log?: (m: string) => void; onRecord?: (rec: PermissionRecord) => void } = {},
+): Dogfood | null {
   const cfg = loadConfig({ dir: opts.dir, env: opts.env });
   if (!cfg) return null;
   try {
     const client = new Personify({ apiKey: cfg.apiKey, baseUrl: cfg.apiUrl, timeoutMs: 4000 });
-    return new Dogfood({ client, user: cfg.user, agent: cfg.agent, log: opts.log });
+    const dir = opts.dir ?? (opts.env ?? process.env).PERSONIFY_HOME ?? join(homedir(), ".personify");
+    return new Dogfood({ client, user: cfg.user, agent: cfg.agent, log: opts.log, permissionLog: { dir, onRecord: opts.onRecord } });
   } catch {
     return null;
   }

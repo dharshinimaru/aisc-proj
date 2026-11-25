@@ -70,4 +70,6 @@ personify init
 
 **Decision API.** `npm run dev:api` runs it locally on PGlite; see `docs/api-deploy.md`, including `PERSONIFY_ENGINE=local` for a local model with no Anthropic key.
 
+**Answering permission prompts for you (opt-in).** With the Decision API connected, the daemon asks it about every permission prompt in shadow and logs the outcome locally (`~/.personify/permission-log.jsonl`: type, tool name, probability, threshold, outcome; no commands or paths). Once a kind of prompt has a good enough record (50+ answers, 20+ where it would have answered, 90%+ right, none of the last 10 wrong), personify tells you once: a desktop notification, plus `personify status`, `personify inbox` and `personify auto`. Nothing changes until you run `personify auto on <type>`. From then on, a prompt of that kind is answered "allow" only when the API says act; otherwise you see it as usual. Credential access, your red lines, destructive actions and questions to you always ask. Stop or correct an answer it gave and that kind goes back to asking until it earns it again. `personify auto off <type>` or `--all` turns it off.
+
 See `CLAUDE.md` for architecture, contracts, and track assignments.
