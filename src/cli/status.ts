@@ -12,6 +12,7 @@ import type { CliEnv } from "./env.js";
 import { realDaemon, type DaemonControl } from "./daemonControl.js";
 import { AGENT_LABEL, hooksInstalled } from "./hooksState.js";
 import { resolveAnthropicKey } from "../sdk/anthropicKey.js";
+import { allStatuses, readRecords, readyLine } from "../daemon/autoAnswer.js";
 
 export async function statusLines(env: CliEnv, daemon: DaemonControl = realDaemon): Promise<string[]> {
   const hooks = hooksInstalled(env);
@@ -49,6 +50,12 @@ export async function statusLines(env: CliEnv, daemon: DaemonControl = realDaemo
         extra = `  live agreement ${Math.round(a.liveAccuracy * 100)}% over ${a.sampleSize} check${a.sampleSize === 1 ? "" : "s"} (early, not validated)`;
       }
       lines.push(`    ${type.padEnd(15)} ${mode.padEnd(15)} ${String(n).padStart(4)} decisions${extra}`);
+    }
+
+    const ready = allStatuses(readRecords(env.personifyDir)).filter((s) => s.ready && autonomy.get(s.type)?.mode !== "auto");
+    if (ready.length) {
+      lines.push("", "  Ready to answer for you (nothing changes until you turn it on)");
+      for (const s of ready) lines.push(`    ${readyLine(s)}`);
     }
 
     lines.push("", "  Red lines");

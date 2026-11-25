@@ -15,7 +15,8 @@ import { formatClaudeCode } from "./format/claudeCode.js";
 import { normalize as normalizeCursor } from "./normalize/cursor.js";
 import { format as formatCursor } from "./format/cursor.js";
 import { acquirePidfile, removePidfile } from "./lifecycle.js";
-import { escalate, type Notifier } from "./escalate.js";
+import { defaultNotifier, escalate, type Notifier } from "./escalate.js";
+import { clearOffer, modeOf, neverAutoReason, permissionType, readRecords, readyLine, setMode, takeNewOffers, TYPE_LABEL, type PermissionRecord } from "./autoAnswer.js";
 import { buildReinjectContext } from "./contextKeeper.js";
 import { loadDogfood, type Dogfood } from "./dogfood.js";
 import {
@@ -149,6 +150,25 @@ async function handleCursor(req: EventRequest, store: Store | undefined, deps: H
   return out;
 }
 
+const LOCAL_USER = "local"; // the CLI's USER_ID (cli/init.ts); the daemon store holds one user
+/** Past this much time spent in the engine, skip the live decide so the hook stays within its deadline. */
+const AUTO_BUDGET_MS = 2500;
+
+/** The decision type when this Claude Code permission prompt may be auto-answered, else null. */
+export function autoCandidate(event: AgentEvent, payload: unknown, store: Store | undefined, deps: HandleDeps): string | null {
+  try {
+    if (!store || !deps.dogfood || event.kind !== "permission_request" || !event.tool) return null;
+    const type = permissionType(event);
+    if (modeOf(store, type) !== "auto") return null;
+    const p = payload as Record<string, unknown> | null;
+    const raw = p && typeof p.tool_input === "object" && p.tool_input !== null ? (p.tool_input as Record<string, unknown>) : undefined;
+    const redLines = store.getSettings(LOCAL_USER)?.redLines ?? [];
+    return neverAutoReason(event, type, redLines, raw) === null ? type : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Never throws; any failure yields an allow no-op. */
 export async function handleEvent(
   req: EventRequest,
@@ -167,16 +187,57 @@ export async function handleEvent(
     } catch {
       // storage failure must not affect the response
     }
+    const autoType = autoCandidate(event, req.payload, store, deps);
     try {
-      deps.dogfood?.observe(event, req.payload, req.nativeEvent); // sync, detached, fail-open
+      if (!autoType) deps.dogfood?.observe(event, req.payload, req.nativeEvent); // sync, detached, fail-open
     } catch {
       // dogfooding must never affect the hook
     }
     const p = req.payload as Record<string, unknown> | null;
     const stopHookActive = p?.stop_hook_active === true;
-    return formatClaudeCode(req.nativeEvent, await decide(event, req, deps, store), { stopHookActive });
+    const started = Date.now();
+    const action = await decide(event, req, deps, store);
+    if (autoType && deps.dogfood) {
+      if (action.action === "allow" && Date.now() - started < AUTO_BUDGET_MS) {
+        if (await deps.dogfood.answerPermission(event, req.payload)) {
+          deps.log?.(`auto-answered permission type=${autoType}`);
+          return formatClaudeCode(req.nativeEvent, { action: "answer", answer: "allow", decisionId: "auto" });
+        }
+      } else {
+        deps.dogfood.observe(event, req.payload, req.nativeEvent); // shown as usual: still learn from it
+      }
+    }
+    return formatClaudeCode(req.nativeEvent, action, { stopHookActive });
   } catch {
     return NOOP;
+  }
+}
+
+/**
+ * After each permission-log record: an auto answer the user rejected or undid sends its type back
+ * to shadow; a shadow record may make a type READY, and the user is told once. Never throws.
+ */
+export function onPermissionRecord(rec: PermissionRecord, dir: string | null, store: Store, notifier: Notifier, log?: (m: string) => void): void {
+  try {
+    if (!dir) return;
+    const desktop = store.getSettings(LOCAL_USER)?.escalation.desktop !== false;
+    const label = TYPE_LABEL[rec.type] ?? rec.type;
+    if (rec.auto && rec.outcome !== "accepted") {
+      if (modeOf(store, rec.type) === "auto") {
+        setMode(store, rec.type, "shadow");
+        clearOffer(dir, rec.type);
+        log?.(`auto paused type=${rec.type}`);
+        if (desktop) void notifier.desktop("personify", `Stopped answering ${label} for you after you undid one. It will ask again once it earns it back.`).catch(() => undefined);
+      }
+      return;
+    }
+    if (rec.live) return;
+    for (const s of takeNewOffers(dir, store, readRecords(dir))) {
+      log?.(`auto offer type=${s.type}`);
+      if (desktop) void notifier.desktop("personify can answer for you", readyLine(s).replace(/`/g, "")).catch(() => undefined);
+    }
+  } catch {
+    log?.("auto: record hook failed");
   }
 }
 
@@ -194,6 +255,10 @@ export function startServer(opts: StartServerOptions = {}): Server {
   const log = opts.log ?? (() => undefined);
   const engine: EngineHandle | Promise<EngineHandle> = opts.engine ?? loadEngine(store);
   const deps: HandleDeps = { engine, timeouts: opts.timeouts, log, notifier: opts.notifier, dogfood: opts.dogfood };
+  if (opts.dogfood && store) {
+    const s = store;
+    opts.dogfood.onPermissionRecord((rec) => onPermissionRecord(rec, opts.dogfood!.logDir, s, opts.notifier ?? defaultNotifier, log));
+  }
 
   const server = createServer(async (req, res) => {
     try {

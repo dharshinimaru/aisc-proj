@@ -77,6 +77,10 @@ export function formatClaudeCode(
 
       case "PermissionRequest":
         // escalate -> no output: the normal permission dialog is the hold.
+        // answer "allow" -> the daemon approved it for the user (an auto type; see daemon/autoAnswer.ts).
+        if (action.action === "answer" && action.answer === "allow") {
+          return json({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } });
+        }
         if (action.action === "deny" && nonEmpty(action.reason)) {
           return json({
             hookSpecificOutput: {
