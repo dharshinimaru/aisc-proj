@@ -124,8 +124,8 @@ export function renderScan(r: ScanResult): string[] {
     `  Found ${r.decisions.length} decision${r.decisions.length === 1 ? "" : "s"} across ${r.stats.sessionsWithDecisions} session(s); learned ${r.rules.length} rule${r.rules.length === 1 ? "" : "s"}.`,
   ];
   if (r.rulesSkippedReason === "no_llm") {
-    lines.push("  No ANTHROPIC_API_KEY set, so no rules were learned and nothing was sent anywhere.");
-    lines.push("  Export your key and run `personify init` again to learn rules from these decisions.");
+    lines.push("  No Anthropic API key set, so no rules were learned and nothing was sent anywhere.");
+    lines.push("  Run `personify key set`, then `personify init` again to learn rules from these decisions.");
   } else if (r.rulesSkippedReason === "no_decisions") {
     lines.push("  No decisions found in the included repos yet. Personify will still connect and learn as you work.");
   }
