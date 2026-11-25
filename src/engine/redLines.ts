@@ -28,6 +28,8 @@ export const DEFAULT_CREDENTIAL_RULES: CredentialRule[] = [
   { name: "auth_json", pattern: /\bauth\.json\b/i },
   { name: "gh_hosts", pattern: /\.config\/gh\/hosts\.yml|\bhosts\.yml\b/i },
   { name: "docker_config", pattern: /\.docker\/config\.json/i },
+  // personify's own data dir: holds the user's Anthropic key and decision history
+  { name: "personify_dir", pattern: /(?<![\w])\.personify(?:\/|\b)/i },
 ];
 
 export function matchRedLine(

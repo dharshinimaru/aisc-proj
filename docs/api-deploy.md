@@ -3,7 +3,14 @@
 ## Local (PGlite, no database needed)
     ANTHROPIC_API_KEY=... npm run dev:api
 First run seeds a dev agent, user (`usr_dev`) and wildcard grant and prints their keys once.
-Data persists in `.personify/dev-pglite` (delete the directory to reset).
+Data persists in `.personify/dev-pglite` (created on first run; delete the directory to reset).
+
+### Local engine (no Anthropic key)
+    PERSONIFY_ENGINE=local npm run dev:api
+Decisions come from a scoring server on this machine (`aic.engine/v1`, see
+`docs/proposals/aic-local-engine.md`) at `PERSONIFY_LOCAL_ENGINE_URL` (default `http://127.0.0.1:8770`,
+loopback only). `ANTHROPIC_API_KEY` is optional in this mode: without it decisions and calibration work,
+but no lessons are extracted from outcomes. If the server is down, `decide` returns 502 and callers fail open.
 
 ## Production (Vercel, Node runtime, Neon)
 1. Create a Neon database; set `DATABASE_URL`, `ANTHROPIC_API_KEY`, `ADMIN_API_KEY` in Vercel (see `api.env.example`).

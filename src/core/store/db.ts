@@ -2,6 +2,7 @@
  * Minimal Postgres seam. Production uses the Neon serverless driver; tests and local dev use
  * PGlite (in-process Postgres). Everything above this file only sees `Db`.
  */
+import { mkdirSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { Pool } from "@neondatabase/serverless";
 
@@ -21,6 +22,8 @@ export interface Db extends Queryable {
 
 /** PGlite: in-memory when `dataDir` is omitted, persisted to disk otherwise (npm run dev:api). */
 export async function createPgliteDb(dataDir?: string): Promise<Db> {
+  // PGlite creates the data directory itself but not its parents (fresh clone: no .personify/ yet).
+  if (dataDir && !dataDir.includes("://")) mkdirSync(dataDir, { recursive: true });
   const pg = dataDir ? new PGlite(dataDir) : new PGlite();
   await pg.waitReady;
   return {

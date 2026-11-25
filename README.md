@@ -60,7 +60,14 @@ All benchmarks are pre-registered or have a fixed pass rule, score **Brier** (pr
 npm install
 npm run typecheck
 npm test
-npm run dev:daemon
+npm run build && npm link     # puts `personify` and `personify-hook` on your PATH
+personify init
 ```
+
+`personify` is not published to npm yet, so `npx personify` would fetch an unrelated package with the same name. Use the clone.
+
+**API key.** Learning rules from your history uses your own Anthropic API key. `personify init` asks for it (press Enter to skip), and `personify key set` adds it later. It is stored in `~/.personify/config` with mode 0600 and only sent to Anthropic; `ANTHROPIC_API_KEY` in the environment overrides it. Without a key, hooks and shadow logging still work, but no rules are learned.
+
+**Decision API.** `npm run dev:api` runs it locally on PGlite; see `docs/api-deploy.md`, including `PERSONIFY_ENGINE=local` for a local model with no Anthropic key.
 
 See `CLAUDE.md` for architecture, contracts, and track assignments.

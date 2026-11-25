@@ -8,6 +8,7 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
+import { keyCommand } from "./apiKey.js";
 import { disconnect } from "./disconnect.js";
 import { makeEnv } from "./env.js";
 import { forgetAll, forgetRule } from "./forget.js";
@@ -25,6 +26,7 @@ const COMMANDS: Record<string, string> = {
   inbox: "decisions made for you, escalations, drift caught",
   stats: "production metrics from the Decision API: ask rate, accuracy, undo rate, calibration, shadow accuracy",
   forget: "delete one rule (`forget <id>`), or `forget --all [--yes]` to wipe everything",
+  key: "your Anthropic API key: `key` shows it masked, `key set` saves one, `key remove` deletes it",
   disconnect: "remove personify hooks and stop the daemon (keeps your data)",
 };
 
@@ -68,6 +70,11 @@ export async function main(argv: string[]): Promise<number> {
       }
       print(["personify rules", "", ...listRulesLines(env)]);
       return 0;
+    }
+    case "key": {
+      const r = await keyCommand(rest, env, () => readlinePrompter());
+      if (r.lines.length) print(r.lines);
+      return r.code;
     }
     case "inbox":
       print(inboxLines(env));

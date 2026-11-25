@@ -16,6 +16,7 @@ import type { AgentEvent, HookAction } from "../shared/schema.js";
 import { openStore, type Store } from "../daemon/store.js";
 import { redactSummary } from "../ingest/decisions.js";
 import { createAnthropicLlm, type LlmClient } from "./llm.js";
+import { resolveAnthropicKey } from "../sdk/anthropicKey.js";
 import { credentialEscalation } from "./gate.js";
 import { renderContext } from "./contextKeeper.js";
 import { repoFromCwd } from "./repoScope.js";
@@ -48,7 +49,8 @@ function getDeps(): EngineDeps | undefined {
   try {
     let llm: LlmClient | undefined;
     try {
-      llm = process.env.ANTHROPIC_API_KEY ? createAnthropicLlm() : undefined;
+      const key = resolveAnthropicKey()?.key; // env var, else ~/.personify/config (survives daemon restarts)
+      llm = key ? createAnthropicLlm(key) : undefined;
     } catch {
       llm = undefined;
     }

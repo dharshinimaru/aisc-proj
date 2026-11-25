@@ -108,7 +108,7 @@ describe("personify init", () => {
     const r = await runInit({ io, env: t.env, daemon: daemon([]), llm: () => undefined, pathVar: "" });
     expect(r.rules).toBe(0);
     expect(r.decisions).toBeGreaterThan(0);
-    expect(io.out.join("\n")).toContain("No ANTHROPIC_API_KEY");
+    expect(io.out.join("\n")).toContain("No Anthropic API key set");
   });
 
   it("includes no repos when none are checked, and scans nothing", async () => {
